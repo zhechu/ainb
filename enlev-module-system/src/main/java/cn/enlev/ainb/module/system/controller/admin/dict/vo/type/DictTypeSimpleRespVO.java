@@ -16,7 +16,7 @@ public class DictTypeSimpleRespVO {
     @Schema(description = "节点类型：1-分组 2-字典", requiredMode = Schema.RequiredMode.REQUIRED, example = "2")
     private Integer nodeType;
 
-    @Schema(description = "字典类型名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "芋道")
+    @Schema(description = "字典类型名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "启凌智搭")
     private String name;
 
     @Schema(description = "字典类型", requiredMode = Schema.RequiredMode.REQUIRED, example = "sys_common_sex")

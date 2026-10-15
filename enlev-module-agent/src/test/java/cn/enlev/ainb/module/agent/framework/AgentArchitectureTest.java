@@ -94,7 +94,7 @@ public class AgentArchitectureTest {
      * 于是白名单静默失效、豁免过的那处立刻变成违规（这种失效会红，算是运气好；反过来「该红的没红」才致命）。
      */
     private static final Map<String, Allowance> TENANT_IGNORE_ALLOWED = Map.of(
-            "cn.enlev.ainb/module/agent/job/AgentUsageLogRetentionJob.java",
+            "cn/enlev/ainb/module/agent/job/AgentUsageLogRetentionJob.java",
             new Allowance("""
                     跨租户的运维动作：把已过保留期的 agent_usage_log.input_text（用户提问原文快照）置空。
                     它成立靠三件事同时满足 —— ① 判据是每行自己的 retention_days，逐行自证，不跨租户取数；
@@ -324,8 +324,8 @@ public class AgentArchitectureTest {
      * 拿声明值糊上去反而骗人。要禁的是<b>拿它做判定</b>，而做判定的就集中在下面两处。
      */
     private static final List<String> DECLARED_RISK_ONLY_DIRS = List.of(
-            "cn.enlev.ainb/module/agent/framework/agent/core/validate",
-            "cn.enlev.ainb/module/agent/framework/agent/core/plan");
+            "cn/enlev/ainb/module/agent/framework/agent/core/validate",
+            "cn/enlev/ainb/module/agent/framework/agent/core/plan");
 
     /**
      * {@code isRequireConfirm()} 唯一允许的接收者名字：一个从「声明风险级」取来的 {@link cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel} 局部变量。

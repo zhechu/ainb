@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       以及带连字符或短于 32 位的 key。选这个口径是因为<b>量到的 10 把全是这个形态</b> ——
  *       真实的威胁向量就是它，放宽只会把可读的假夹具也扫进来（见下面那条 allowlist）。</li>
  *   <li><b>只扫后端 Java 源码树</b>（按 pom.xml 递归认模块，含 {@code enlev-framework} 的嵌套子模块，
- *       含被根 pom 注释掉、不参与编译的 crm / im）。前端 {@code enlev-ui-admin-vue3}、
+ *       含被根 pom 注释掉、不参与编译的 im）。前端 {@code ainb-ui-admin-vue3}、
  *       sql 脚本、yaml 配置<b>都不在域内</b> —— 前端已单独 grep 过，当前干净，但没有强制点。</li>
  *   <li><b>扫的是文本行，分不清注释与代码</b>：javadoc 里举例写一个 32 位以上的 {@code "sk-…"}
  *       也会被判违规。这是<b>刻意</b>的 —— 举例用的密钥同样会被爬虫收走。</li>
@@ -84,11 +84,11 @@ class HardcodedVendorKeyBanTest {
      * 而守卫自己也在扫描域内，会自己判自己违规。
      */
     private static final Set<String> ALLOWED_FILES = Set.of(
-            "enlev-module-ai/src/test/java/cn.enlev.ainb/module/ai/framework/type/AiApiKeyEncryptTypeHandlerTest.java");
+            "enlev-module-ai/src/test/java/cn/enlev/ainb/module/ai/framework/type/AiApiKeyEncryptTypeHandlerTest.java");
 
-    /** 扫描域下限：2026-10-07 量到 37 个源码根（23 个带源码的模块，main/test 分别计）与 3147 个 .java */
+    /** 扫描域下限：2026-10-15 量到 36 个源码根（带源码的模块，main/test 分别计）与 2926 个 .java */
     private static final int SOURCE_ROOT_FLOOR = 20;
-    private static final int JAVA_FILE_FLOOR = 3000;
+    private static final int JAVA_FILE_FLOOR = 2800;
 
     @Test
     @DisplayName("🔴 全仓 Java 源码里不许出现真形态的厂商密钥字面量")
@@ -130,7 +130,7 @@ class HardcodedVendorKeyBanTest {
         }
         assertTrue(roots.size() >= SOURCE_ROOT_FLOOR,
                 "只认到 " + roots.size() + " 个源码根，少于 " + SOURCE_ROOT_FLOOR
-                        + "（2026-10-07 量到 37 个）。多半是「按 pom.xml 递归认模块」的口径坏了 —— "
+                        + "（2026-10-15 量到 36 个）。多半是「按 pom.xml 递归认模块」的口径坏了 —— "
                         + "那样上面那条禁令会假绿，别把这条自检删掉了事");
         assertTrue(modules.contains("enlev-module-ai"),
                 "扫描域里没有 enlev-module-ai —— 而那正是 10 把密钥的所在地，等于守卫整个扑空。实际认到：" + modules);
@@ -142,7 +142,7 @@ class HardcodedVendorKeyBanTest {
         int files = javaSources().size();
         assertTrue(files >= JAVA_FILE_FLOOR,
                 "只扫到 " + files + " 个 .java，少于 " + JAVA_FILE_FLOOR
-                        + "（2026-10-07 量到 3147）。扫描口径坏了，上面那条禁令会假绿");
+                        + "（2026-10-15 量到 2926）。扫描口径坏了，上面那条禁令会假绿");
     }
 
     @Test

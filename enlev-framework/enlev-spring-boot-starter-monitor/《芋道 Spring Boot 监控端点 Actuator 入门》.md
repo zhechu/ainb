@@ -1,1 +1,1 @@
-<https://www.iocoder.cn/Spring-Boot/Actuator/?enlev>
+<https://www.enlev.cn/Spring-Boot/Actuator/?enlev>

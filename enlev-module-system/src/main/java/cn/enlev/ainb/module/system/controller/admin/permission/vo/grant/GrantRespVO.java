@@ -25,7 +25,7 @@ public class GrantRespVO {
     private String subjectCode;
 
     /**
-     * 主体的展示名，如 {@code super_admin（超级管理员）}、{@code admin（芋道源码）}。
+     * 主体的展示名，如 {@code super_admin（超级管理员）}、{@code admin（超级管理员）}。
      *
      * 🔴 由后端从<b>权威业务表</b>批量解析（见 {@code SubjectDisplayNameResolver}），
      * 不是 {@code sys_subject.name}：那张表只按需登记主体，普通角色在里面根本没有行、

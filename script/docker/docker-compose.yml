@@ -58,7 +58,7 @@ services:
   admin:
     container_name: enlev-admin
     build:
-      context: ./enlev-ui-admin
+      context: ./ainb-ui-admin
       args:
         NODE_ENV:
           ENV=${NODE_ENV:-production}

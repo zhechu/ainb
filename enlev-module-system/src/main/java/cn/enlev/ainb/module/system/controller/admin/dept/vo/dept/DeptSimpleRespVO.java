@@ -14,7 +14,7 @@ public class DeptSimpleRespVO {
     @Schema(description = "组织编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "1024")
     private Long id;
 
-    @Schema(description = "组织名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "芋道")
+    @Schema(description = "组织名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "启凌智搭")
     private String name;
 
     @Schema(description = "父组织 ID", requiredMode = Schema.RequiredMode.REQUIRED, example = "1024")

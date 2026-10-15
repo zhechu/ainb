@@ -12,7 +12,7 @@ public class DeptRespVO {
     @Schema(description = "组织编号", example = "1024")
     private Long id;
 
-    @Schema(description = "组织名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "芋道")
+    @Schema(description = "组织名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "启凌智搭")
     private String name;
 
     @Schema(description = "组织编码，同一租户内唯一；存量行未补录时为 null", example = "enlev")
@@ -30,7 +30,7 @@ public class DeptRespVO {
     @Schema(description = "联系电话", example = "15601691000")
     private String phone;
 
-    @Schema(description = "邮箱", example = "enlev@iocoder.cn")
+    @Schema(description = "邮箱", example = "enlev@enlev.cn")
     private String email;
 
     @Schema(description = "状态,见 CommonStatusEnum 枚举", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")

@@ -7,7 +7,7 @@ import lombok.Data;
 @Data
 public class DeptListReqVO {
 
-    @Schema(description = "组织名称，模糊匹配", example = "芋道")
+    @Schema(description = "组织名称，模糊匹配", example = "启凌智搭")
     private String name;
 
     @Schema(description = "展示状态，参见 CommonStatusEnum 枚举类", example = "1")

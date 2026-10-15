@@ -8,15 +8,15 @@
 
 | 角色 | 路径 |
 |---|---|
-| **规范副本**（改这份） | `ruoyi-vue-pro/enlev-module-infra/src/main/resources/form-design/form-widget-contracts.json` |
-| 构建期副本 | `enlev-ui-admin-vue3/src/components/FormWidgets/contracts/form-widget-contracts.json` |
+| **规范副本**（改这份） | `ainb/enlev-module-infra/src/main/resources/form-design/form-widget-contracts.json` |
+| 构建期副本 | `ainb-ui-admin-vue3/src/components/FormWidgets/contracts/form-widget-contracts.json` |
 
 ### 二、列格式化契约
 
 | 角色 | 路径 |
 |---|---|
-| **规范副本**（改这份） | `ruoyi-vue-pro/enlev-module-infra/src/main/resources/form-design/cell-format-contracts.json` |
-| 构建期副本 | `enlev-ui-admin-vue3/src/components/FormWidgets/contracts/cell-format-contracts.json` |
+| **规范副本**（改这份） | `ainb/enlev-module-infra/src/main/resources/form-design/cell-format-contracts.json` |
+| 构建期副本 | `ainb-ui-admin-vue3/src/components/FormWidgets/contracts/cell-format-contracts.json` |
 
 它声明「列表怎么显示、导出怎么导」。前端的 `listCell.ts` 与后端的
 `ExportCellRenderer` 共用这一份 —— 各写各的话，前端改了某种格式化的行为、
@@ -24,7 +24,8 @@
 
 对应测试：
 - 后端：`mvn -pl enlev-module-infra test -Dtest=CellFormatContractRegistryTest`
-- 前端：`npx playwright test tests/e2e/cell-format-contract-sync.spec.ts`
+- 前端：⚠️ **没有**。本仓不存在 `tests/` 与 `playwright.config.ts`，`pnpm test:e2e` 跑不起来，
+  vitest 里也没有覆盖这两份契约的 spec —— 前端副本目前只靠下面流程里的手工复制来对齐。
 
 两个仓库是独立的 git 仓库，没有共享的构建产物，因此契约以「一份规范 + 一份副本 + 一致性测试」的方式落地。
 
@@ -33,12 +34,11 @@
 1. 改后端的规范副本。
 2. 原样复制到前端：
    ```bash
-   cp ruoyi-vue-pro/enlev-module-infra/src/main/resources/form-design/form-widget-contracts.json \
-      enlev-ui-admin-vue3/src/components/FormWidgets/contracts/form-widget-contracts.json
+   cp ainb/enlev-module-infra/src/main/resources/form-design/form-widget-contracts.json \
+      ainb-ui-admin-vue3/src/components/FormWidgets/contracts/form-widget-contracts.json
    ```
-3. 跑两侧测试：
-   - 后端：`mvn -pl enlev-module-infra test -Dtest=WidgetContractRegistryTest`
-   - 前端：`pnpm test:e2e -- form-widget-contract-sync`
+3. 跑后端测试：`mvn -pl enlev-module-infra test -Dtest=WidgetContractRegistryTest`
+   （前端那侧没有对应的一致性测试可跑，见上文 ⚠️）
 4. 两个仓库分别提交。
 
 ## 为什么不做成运行时拉取
@@ -46,15 +46,19 @@
 前端在模块加载期就要用 `subTableWidgetType` 这类结构性事实——多个工具模块在顶层就依赖它。
 改成异步会把一批同步函数染成异步，牵动面远超收益。
 
-折中是「本地副本 + 一致性测试」：运行时零网络依赖，漂移由 CI 拦住，而不是等线上出错。
-`GET /infra/form-design/widget-contracts` 接口存在的意义就是给这个测试做比对基准。
+折中是「本地副本 + 一致性测试」：运行时零网络依赖。⚠️ 但这个一致性测试今天**只有后端一侧**，
+前端副本漂移没有任何自动化拦截，别以为 CI 会兜住。
+`GET /infra/form-design/widget-contracts` 接口保留着，就是给（将来补上的）前端比对当基准。
 
 ## 一致性测试拦得住什么，拦不住什么
 
-**拦得住**：任一侧改了契约而另一侧没跟上。测试会失败并指出差异字段。
+**拦得住**：后端规范副本自身坏了（字段缺失、取值越界）—— 那两条 Registry 测试守的是这个。
 
-**拦不住**：两侧同时被改成不同的内容（各自都自洽）。这种情况只能靠流程约束——
-永远先改后端规范副本，再复制到前端，不要在前端直接编辑 JSON。
+**拦不住**：前端副本与后端规范副本对不上。本来该由前端那条 e2e 比对来拦，但它在本仓不存在，
+所以「后端改了、忘了复制」今天**不会有任何测试变红**。
+
+**也拦不住**：两侧同时被改成不同的内容（各自都自洽）。这两种情况都只能靠流程约束——
+永远先改后端规范副本，再复制到前端，不要在前端直接编辑 JSON，并且复制完自己 diff 一遍。
 
 ## structural.subFieldSeparator 的消费方（已于台账 #101(b) 收口）
 

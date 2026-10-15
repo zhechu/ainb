@@ -101,7 +101,7 @@ class NodeIoContractRuntimeReadScanTest {
 
     /** 与 {@code NodeIoContractTest#mainSources()} 同一口径：surefire 的工作目录就是模块根 */
     private static final Path AGENT_ROOT =
-            Paths.get("src", "main", "java", "cn", "iocoder", "enlev", "module", "agent");
+            Paths.get("src", "main", "java", "cn", "enlev", "ainb", "module", "agent");
 
     /**
      * 「运行期」= 编译/执行流程时真的会跑的代码（实测 49 个 .java，减去契约自己 = 48）。

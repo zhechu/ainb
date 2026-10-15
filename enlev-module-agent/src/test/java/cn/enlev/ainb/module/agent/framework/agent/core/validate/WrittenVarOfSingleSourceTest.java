@@ -77,7 +77,7 @@ class WrittenVarOfSingleSourceTest {
     /** surefire 的工作目录就是模块根，与 {@code KnownTypesHintSingleSourceTest} / {@code NodeIoContractTest} 同一口径 */
     private static final Path SOURCE_ROOT = Paths.get("src", "main", "java");
 
-    private static final String AGENT_PREFIX = "cn.enlev.ainb/module/agent/";
+    private static final String AGENT_PREFIX = "cn/enlev/ainb/module/agent/";
 
     /** 权威所在文件（相对 {@link #SOURCE_ROOT}，正斜杠 —— Windows 上 {@code Path#toString()} 是反斜杠） */
     private static final String AUTHORITY_REL =

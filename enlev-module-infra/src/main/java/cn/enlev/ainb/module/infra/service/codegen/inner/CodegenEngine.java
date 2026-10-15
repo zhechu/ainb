@@ -495,7 +495,7 @@ public class CodegenEngine {
         // 而下面那几条 `,\r?\n}` 的替换只把命中的位置换成 LF ——
         // 产物于是成了【混合换行符】：大部分行 CRLF，个别行 LF。
         //
-        // 生成的前端代码要落进 enlev-ui-admin-vue3，那边 .editorconfig 明确要求
+        // 生成的前端代码要落进 ainb-ui-admin-vue3，那边 .editorconfig 明确要求
         // end_of_line = lf，CRLF 会被格式检查挡下；而「在谁的机器上生成的」
         // 本就不该影响产物内容。
         content = content.replace("\r\n", "\n").replace("\r", "\n");
@@ -741,7 +741,7 @@ public class CodegenEngine {
     }
 
     private static String vueFilePath(String path) {
-        return "enlev-ui-${sceneEnum.basePackage}-vue2/" + // 顶级目录
+        return "ainb-ui-${sceneEnum.basePackage}-vue2/" + // 顶级目录
                 "src/" + path;
     }
 
@@ -750,7 +750,7 @@ public class CodegenEngine {
     }
 
     private static String vue3FilePath(String path) {
-        return "enlev-ui-${sceneEnum.basePackage}-vue3/" + // 顶级目录
+        return "ainb-ui-${sceneEnum.basePackage}-vue3/" + // 顶级目录
                 "src/" + path;
     }
 
@@ -759,12 +759,12 @@ public class CodegenEngine {
     }
 
     private static String vue3UniappFilePath(String path) {
-        return "enlev-ui-${sceneEnum.basePackage}-uniapp/" + // 顶级目录
+        return "ainb-ui-${sceneEnum.basePackage}-uniapp/" + // 顶级目录
                 "src/" + path;
     }
 
     private static String vue3VbenFilePath(String path) {
-        return "enlev-ui-${sceneEnum.basePackage}-vben/" + // 顶级目录
+        return "ainb-ui-${sceneEnum.basePackage}-vben/" + // 顶级目录
                 "src/" + path;
     }
 

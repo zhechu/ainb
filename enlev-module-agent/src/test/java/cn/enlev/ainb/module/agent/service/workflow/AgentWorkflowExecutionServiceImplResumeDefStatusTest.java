@@ -164,7 +164,7 @@ class AgentWorkflowExecutionServiceImplResumeDefStatusTest {
     @Test
     @DisplayName("🔴 顺序钉：定义状态检查必须落在 CAS 认领之前（挪到之后前两条照样全绿，但会留僵尸行）")
     void disabledCheckSitsBeforeTheCasClaim() throws Exception {
-        java.nio.file.Path file = java.nio.file.Paths.get("src", "main", "java", "cn", "iocoder", "enlev",
+        java.nio.file.Path file = java.nio.file.Paths.get("src", "main", "java", "cn", "enlev", "ainb",
                 "module", "agent", "service", "workflow", "AgentWorkflowExecutionServiceImpl.java");
         assertTrue(java.nio.file.Files.isRegularFile(file),
                 "找不到 " + file.toAbsolutePath() + "（工作目录应是模块根，与 KnownTypesHintSingleSourceTest 同一口径）");

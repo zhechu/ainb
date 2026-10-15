@@ -87,12 +87,12 @@ public class SocialClientServiceImplTest extends BaseDbUnitTest {
             when(authRequestFactory.get(eq("WECHAT_MP"))).thenReturn(authRequest);
             // mock 方法
             authStateUtilsMock.when(AuthStateUtils::createState).thenReturn("aoteman");
-            when(authRequest.authorize(eq("aoteman"))).thenReturn("https://www.iocoder.cn?redirect_uri=yyy");
+            when(authRequest.authorize(eq("aoteman"))).thenReturn("https://www.enlev.cn?redirect_uri=yyy");
 
             // 调用
             String url = socialClientService.getAuthorizeUrl(socialType, userType, redirectUri);
             // 断言
-            assertEquals("https://www.iocoder.cn?redirect_uri=sss", url);
+            assertEquals("https://www.enlev.cn?redirect_uri=sss", url);
         }
     }
 
@@ -455,7 +455,7 @@ public class SocialClientServiceImplTest extends BaseDbUnitTest {
         // 测试 userType 不匹配
         socialClientMapper.insert(cloneIgnoreId(dbSocialClient, o -> o.setUserType(UserTypeEnum.MEMBER.getValue())));
         // 测试 clientId 不匹配
-        socialClientMapper.insert(cloneIgnoreId(dbSocialClient, o -> o.setClientId("dao")));
+        socialClientMapper.insert(cloneIgnoreId(dbSocialClient, o -> o.setClientId("lev")));
         // 测试 status 不匹配
         socialClientMapper.insert(cloneIgnoreId(dbSocialClient, o -> o.setStatus(CommonStatusEnum.DISABLE.getStatus())));
         // 准备参数
@@ -463,7 +463,7 @@ public class SocialClientServiceImplTest extends BaseDbUnitTest {
         reqVO.setName("芋");
         reqVO.setSocialType(SocialTypeEnum.GITEE.getType());
         reqVO.setUserType(UserTypeEnum.ADMIN.getValue());
-        reqVO.setClientId("yu");
+        reqVO.setClientId("en");
         reqVO.setStatus(CommonStatusEnum.ENABLE.getStatus());
 
         // 调用

@@ -127,7 +127,7 @@ class KnownTypesHintSingleSourceTest {
     @Test
     @DisplayName("🔴 knownTypesHint() 方法体零个类型名字面量、且引 all() 不引 types() —— 同值手抄能骗过值比对，只有扫源码拦得住")
     void hintBodyDerivesFromContractWithoutTypeNameLiterals() throws Exception {
-        Path file = Paths.get("src", "main", "java", "cn", "iocoder", "enlev", "module", "agent",
+        Path file = Paths.get("src", "main", "java", "cn", "enlev", "ainb", "module", "agent",
                 "framework", "agent", "core", "validate", "WorkflowDslValidator.java");
         assertTrue(Files.isRegularFile(file),
                 "找不到 " + file.toAbsolutePath() + "（工作目录应是模块根，与 NodeIoContractTest#mainSources 同一口径）");

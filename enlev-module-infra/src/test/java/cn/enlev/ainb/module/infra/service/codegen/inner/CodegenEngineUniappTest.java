@@ -49,7 +49,7 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
 
         // 调用并断言数字、布尔字典
         Map<String, String> result = codegenEngine.execute(DbType.MYSQL, table, columns, null, null);
-        String searchForm = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/components/search-form.vue");
+        String searchForm = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/components/search-form.vue");
         assertFalse(searchForm.contains("<wd-radio"));
         assertTrue(searchForm.contains("all-option"));
         assertTrue(searchForm.contains(":columns=\"getIntDictOptions(DICT_TYPE.SYSTEM_USER_SEX)\""));
@@ -59,7 +59,7 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
         columns.stream().filter(column -> "sex".equals(column.getJavaField())).findFirst().orElseThrow()
                 .setJavaType("String");
         result = codegenEngine.execute(DbType.MYSQL, table, columns, null, null);
-        searchForm = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/components/search-form.vue");
+        searchForm = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/components/search-form.vue");
         assertTrue(searchForm.contains(":columns=\"getStrDictOptions(DICT_TYPE.SYSTEM_USER_SEX)\""));
         assertTrue(searchForm.contains("sex: undefined as string | undefined,"));
     }
@@ -91,15 +91,15 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
         // 调用
         Map<String, String> result = codegenEngine.execute(DbType.MYSQL, table, columns, null, null);
         // 断言
-        String api = result.get("enlev-ui-admin-uniapp/src/api/infra/demo/index.ts");
+        String api = result.get("ainb-ui-admin-uniapp/src/api/infra/demo/index.ts");
         assertTrue(api.contains("birthday: number"));
         assertTrue(api.contains("createTime?: number"));
         assertTrue(api.contains("memo: number"));
         assertFalse(api.contains("createTime?: Date"));
-        String form = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/form/index.vue");
+        String form = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/form/index.vue");
         assertTrue(form.contains("v-model=\"formData.memo\""));
         assertTrue(form.contains(":precision=\"2\""));
-        String detail = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/detail/index.vue");
+        String detail = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/detail/index.vue");
         assertTrue(detail.contains("type=\"danger\""));
         assertFalse(detail.contains("type=\"error\""));
     }
@@ -126,14 +126,14 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
         Map<String, String> result = codegenEngine.execute(DbType.MYSQL, table, columns,
                 List.of(contactTable), List.of(contactColumns));
         // 断言
-        String api = result.get("enlev-ui-admin-uniapp/src/api/infra/demo/index.ts");
+        String api = result.get("ainb-ui-admin-uniapp/src/api/infra/demo/index.ts");
         assertTrue(api.contains("return http.post<string>('/infra/student/create', data)"));
         assertTrue(api.contains("studentId: string"));
         assertTrue(api.contains("getStudentContact(id: string)"));
         assertTrue(api.contains("deleteStudentContact(id: string)"));
-        String detail = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/detail/index.vue");
+        String detail = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/detail/index.vue");
         assertFalse(detail.contains("Number(props.id)"));
-        String subForm = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/student-contact/form/index.vue");
+        String subForm = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/student-contact/form/index.vue");
         assertTrue(subForm.contains("id?: string"));
         assertTrue(subForm.contains("studentId: string"));
     }
@@ -149,10 +149,10 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
         // 调用
         Map<String, String> result = codegenEngine.execute(DbType.MYSQL, table, columns, null, null);
         // 断言
-        String index = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/index.vue");
+        String index = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/index.vue");
         assertTrue(index.contains("currentParentId.value === 0\n  ? list.value"));
         assertFalse(index.contains("list.value.filter"));
-        String breadcrumb = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/components/breadcrumb.vue");
+        String breadcrumb = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/components/breadcrumb.vue");
         assertTrue(breadcrumb.contains("modelValue: number"));
         assertFalse(breadcrumb.contains("TreeValue"));
     }
@@ -164,7 +164,7 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
      * 于是渲染出来的代码也带 CRLF；而 prettyCode 里那几条 `,\r?\n}` 替换又只把
      * 命中的位置换成 LF —— 产物成了【混合换行符】。
      *
-     * 生成的前端代码要落进 enlev-ui-admin-vue3，那边 .editorconfig 明确要求
+     * 生成的前端代码要落进 ainb-ui-admin-vue3，那边 .editorconfig 明确要求
      * end_of_line = lf。这条用例在 Linux 上恒过、只在 Windows 上有意义，
      * 但正因如此才要写：跨平台的产物差异全靠它挡。
      */
@@ -269,8 +269,8 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
                 Arrays.asList(crmItemTable, erpItemsTable),
                 Arrays.asList(getColumnList("contact"), getColumnList("contact")));
         // 断言
-        assertTrue(result.containsKey("enlev-ui-admin-uniapp/src/pages-infra/demo/item/form/index.vue"));
-        assertTrue(result.containsKey("enlev-ui-admin-uniapp/src/pages-infra/demo/items/form/index.vue"));
+        assertTrue(result.containsKey("ainb-ui-admin-uniapp/src/pages-infra/demo/item/form/index.vue"));
+        assertTrue(result.containsKey("ainb-ui-admin-uniapp/src/pages-infra/demo/items/form/index.vue"));
     }
 
     @Test
@@ -371,9 +371,9 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
         // 断言
         assertResult(result, path);
         if (templateType != CodegenTemplateTypeEnum.MASTER_ERP) {
-            String api = result.get("enlev-ui-admin-uniapp/src/api/infra/demo/index.ts");
+            String api = result.get("ainb-ui-admin-uniapp/src/api/infra/demo/index.ts");
             assertTrue(api.contains("studentTeacher?: StudentTeacher | null"));
-            String form = result.get("enlev-ui-admin-uniapp/src/pages-infra/demo/form/index.vue");
+            String form = result.get("ainb-ui-admin-uniapp/src/pages-infra/demo/form/index.vue");
             assertTrue(form.contains("ref<Partial<StudentTeacher> | null>(null)"));
             assertTrue(form.contains("studentTeacher.value = studentTeacherData || null"));
             assertTrue(form.contains(":model-value=\"item.birthday || Date.now()\""));
@@ -387,7 +387,7 @@ public class CodegenEngineUniappTest extends CodegenEngineAbstractTest {
             assertTrue(form.contains("function validateSubTables()"));
         } else {
             String contactForm = result.get(
-                    "enlev-ui-admin-uniapp/src/pages-infra/demo/student-contact/form/index.vue");
+                    "ainb-ui-admin-uniapp/src/pages-infra/demo/student-contact/form/index.vue");
             assertTrue(contactForm.contains(":model-value=\"formData.birthday || Date.now()\""));
             assertTrue(contactForm.contains("v-model=\"formData.sex\""));
             assertTrue(contactForm.contains("<yd-upload-img v-model=\"formData.avatar\""));

@@ -1,1 +1,1 @@
-<http://www.iocoder.cn/Spring-Boot/RabbitMQ/?enlev>
+<http://www.enlev.cn/Spring-Boot/RabbitMQ/?enlev>

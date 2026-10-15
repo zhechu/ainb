@@ -19,7 +19,7 @@ pipeline {
         //  DockerHub 账号名
         DOCKERHUB_NAMESPACE = 'docker_username'
         // GitHub 账号名
-        GITHUB_ACCOUNT = 'https://gitee.com/zhijiantianya/ruoyi-vue-pro'
+        GITHUB_ACCOUNT = 'https://gitee.com/enlev/ainb'
         // 应用名称
         APP_NAME = 'enlev-server'
         // 应用部署路径

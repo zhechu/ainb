@@ -41,13 +41,13 @@ public class CodegenEngineVben5AntdvNextTest extends CodegenEngineAbstractTest {
             "\\.\\.\\.\\s*getRangePickerDefaultProps\\s*\\(\\s*\\)");
 
     private static final String IMPORT_FORM_PATH =
-            "enlev-ui-admin-vben/src/views/infra/demo/modules/import-form.vue";
+            "ainb-ui-admin-vben/src/views/infra/demo/modules/import-form.vue";
     private static final String SCHEMA_DATA_PATH =
-            "enlev-ui-admin-vben/src/views/infra/demo/data.ts";
+            "ainb-ui-admin-vben/src/views/infra/demo/data.ts";
     private static final String STUDENT_CONTACT_FORM_PATH =
-            "enlev-ui-admin-vben/src/views/infra/demo/modules/student-contact-form.vue";
+            "ainb-ui-admin-vben/src/views/infra/demo/modules/student-contact-form.vue";
     private static final String STUDENT_TEACHER_FORM_PATH =
-            "enlev-ui-admin-vben/src/views/infra/demo/modules/student-teacher-form.vue";
+            "ainb-ui-admin-vben/src/views/infra/demo/modules/student-teacher-form.vue";
 
     private static final List<String> INNER_TEMPLATE_PATHS = Arrays.asList(
             "codegen/vue3_vben5_antdv_next/general/views/modules/form_sub_inner.vue.vm",

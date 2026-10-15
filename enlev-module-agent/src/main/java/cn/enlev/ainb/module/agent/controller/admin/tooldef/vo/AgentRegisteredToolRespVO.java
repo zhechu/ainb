@@ -75,7 +75,8 @@ public class AgentRegisteredToolRespVO {
     @Schema(description = "代码默认参数说明")
     private String declaredParamsSchema;
 
-    @Schema(description = "实现类全名（排查「这个工具到底是谁」）", example = "cn.iocoder...DataModelCreateTool")
+    @Schema(description = "实现类全名（排查「这个工具到底是谁」）",
+            example = "cn.enlev.ainb.module.agent.tool.impl.datamodel.DataModelCreateTool")
     private String implClassName;
 
     // ---------- 覆盖行元数据（未维护时为 null） ----------

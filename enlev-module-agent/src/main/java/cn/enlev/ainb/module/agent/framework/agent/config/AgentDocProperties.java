@@ -9,14 +9,14 @@ import java.util.List;
 /**
  * AI 助手的文档语料配置
  *
- * <p>⚠️ 语料在<b>前端仓库</b>里（`enlev-ui-admin-vue3/docs/`），而两个仓库是独立的、
+ * <p>⚠️ 语料在<b>前端仓库</b>里（`ainb-ui-admin-vue3/docs/`），而两个仓库是独立的、
  * 没有共享产物。后端要找到它，只能靠路径推断。
  *
  * <p>🔴 <b>不能写死相对层数</b>：工作目录随启动方式变 ——
- * `mvn -pl enlev-server spring-boot:run` 下是 `ruoyi-vue-pro/enlev-server`，
- * IDE 里常是 `ruoyi-vue-pro`，打成 jar 部署又是另一回事。
- * 实测第一版写 `../enlev-ui-admin-vue3/docs` 就解析到了
- * `ruoyi-vue-pro/enlev-ui-admin-vue3/docs`（不存在）。
+ * `mvn -pl enlev-server spring-boot:run` 下是 `ainb/enlev-server`，
+ * IDE 里常是 `ainb`，打成 jar 部署又是另一回事。
+ * 实测第一版写 `../ainb-ui-admin-vue3/docs` 就解析到了
+ * `ainb/ainb-ui-admin-vue3/docs`（不存在）。
  * 所以默认走<b>向上查找</b>，找不到再回落到配置值。
  *
  * @author 走进新时代
@@ -39,7 +39,7 @@ public class AgentDocProperties {
      *
      * 从工作目录开始逐级向上，找到第一个存在 {@code <dir>/前端仓库名/docs} 的层级。
      */
-    private String autoDetectMarker = "enlev-ui-admin-vue3/docs";
+    private String autoDetectMarker = "ainb-ui-admin-vue3/docs";
 
     /**
      * 向上查找的最大层数，防止一路找到磁盘根

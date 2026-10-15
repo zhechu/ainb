@@ -1,1 +1,1 @@
-<http://www.iocoder.cn/Spring-Boot/MyBatis/?enlev>
+<http://www.enlev.cn/Spring-Boot/MyBatis/?enlev>

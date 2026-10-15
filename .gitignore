@@ -50,7 +50,7 @@ rebel.xml
 
 application-my.yaml
 
-/enlev-ui-app/unpackage/
+/ainb-ui-app/unpackage/
 .DS_Store
 **/.DS_Store
 # Playwright 在本仓库误跑时留下的产物（e2e 属于前端仓库）

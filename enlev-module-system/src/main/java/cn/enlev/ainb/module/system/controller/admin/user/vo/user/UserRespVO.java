@@ -40,7 +40,7 @@ public class UserRespVO{
     @Schema(description = "岗位编号数组", example = "1")
     private Set<Long> postIds;
 
-    @Schema(description = "用户邮箱", example = "enlev@iocoder.cn")
+    @Schema(description = "用户邮箱", example = "enlev@enlev.cn")
     @ExcelProperty("用户邮箱")
     private String email;
 

@@ -65,7 +65,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       号码是<b>全仓共用一个空间</b>的，分模块各守一份会漏掉跨模块撞号，
  *       而且要把同一份逻辑抄 7 遍。所以它从 surefire 的工作目录（模块 basedir）<b>向上找仓库根</b>，
  *       再扫所有 {@code enlev-module-*}。<b>找不到仓库根就大声失败</b>，绝不静默通过。</li>
- *   <li><b>含未参与编译的模块</b>（crm、im 在根 pom 里被注释掉了）。它们今天不编译，
+ *   <li><b>含未参与编译的模块</b>（im 在根 pom 里被注释掉了）。它今天不编译，
  *       但号码已经写死在源码里，一旦被启用就会带着撞号上线 —— 所以按磁盘扫，不按构建扫。</li>
  *   <li><b>不扫 src/test。</b>{@code OAuth2OpenControllerTest} 等测试里有
  *       {@code new ErrorCode(400, ...)} 这类<b>临时构造</b>，那是测试夹具、不是号码登记，不在域内。</li>
@@ -103,22 +103,22 @@ class ErrorCodeConstantsUniquenessTest {
 
     /**
      * 节标题里的号段。分隔符<b>同时认 {@code -} 与 {@code _}</b>：
-     * 仓内两种写法都在用（ai 写 {@code 1-040-002-000}，crm 写 {@code 1_020_006_000}）。
+     * 仓内两种写法都在用（ai 写 {@code 1-040-002-000}，system 写 {@code 1_002_031_000}）。
      */
     private static final Pattern SECTION_NUMBER = Pattern.compile("(\\d)[-_](\\d{3})[-_](\\d{3})[-_](\\d{3})");
 
     /** 业务码的十位制下限：{@code 1_000_000_000} */
     private static final int BUSINESS_CODE_FLOOR = 1_000_000_000;
 
-    /** 磁盘上应有的模块数下限（量出来是 7） */
-    private static final int MODULE_FILE_FLOOR = 7;
+    /** 磁盘上应有的模块数下限（2026-10-15 量到 6；crm 已从仓里删除，所以不再是 7） */
+    private static final int MODULE_FILE_FLOOR = 6;
 
-    /** 全仓业务码总数下限（量出来是 709） */
-    private static final int CODE_FLOOR = 700;
+    /** 全仓业务码总数下限（2026-10-15 量到 668） */
+    private static final int CODE_FLOOR = 630;
 
     /** 必须扫到的模块名 —— 少一个就说明 glob 口径坏了 */
     private static final Set<String> REQUIRED_MODULES =
-            Set.of("agent", "ai", "bpm", "crm", "im", "infra", "system");
+            Set.of("agent", "ai", "bpm", "im", "infra", "system");
 
     private record Decl(String module, int line, String name, int code, Integer declaredSection) {
 
@@ -207,7 +207,7 @@ class ErrorCodeConstantsUniquenessTest {
     }
 
     @Test
-    @DisplayName("🔴 扫描域自检：模块数、码数下限，且七个模块一个不少")
+    @DisplayName("🔴 扫描域自检：模块数、码数下限，且六个模块一个不少")
     void scanDomainIsNotVacuous() {
         List<Path> files = constantsFiles();
         assertTrue(files.size() >= MODULE_FILE_FLOOR,
@@ -227,7 +227,7 @@ class ErrorCodeConstantsUniquenessTest {
         int total = parseAll().size();
         assertTrue(total >= CODE_FLOOR,
                 "全仓只解析出 " + total + " 个错误码，少于 " + CODE_FLOOR
-                        + "（2026-10-07 量到的是 709）。解析口径坏了，上面三条断言会假绿");
+                        + "（2026-10-15 量到的是 668）。解析口径坏了，上面三条断言会假绿");
     }
 
     @Test
@@ -268,15 +268,15 @@ class ErrorCodeConstantsUniquenessTest {
         assertTrue(stray.get(0).code() / 1000 != stray.get(0).declaredSection() / 1000,
                 "1_040_001_001 应被判为不在 1-040-002-000 这一节里");
 
-        // 反向：节标题用下划线写（crm 的真实形态）也必须认得，否则 crm 会整片漏检
+        // 反向：节标题用下划线写（system 的真实形态）也必须认得，否则 system 会整片漏检
         List<Decl> underscored = parseSource("underscored", """
                 public interface ErrorCodeConstants {
-                    // ========== 商机状态 1_020_010_000 ==========
-                    ErrorCode BUSINESS_STATUS_NOT_EXISTS = new ErrorCode(1_020_010_003, "商机状态不存在");
+                    // ========== 权限资源 1_002_031_000 ==========
+                    ErrorCode RESOURCE_TYPE_INVALID = new ErrorCode(1_002_031_002, "资源类型不合法：{}");
                 }
                 """);
-        assertEquals(1_020_010_000, underscored.get(0).declaredSection(),
-                "下划线写法的节标题没被解析出来，crm 会整片漏检");
+        assertEquals(1_002_031_000, underscored.get(0).declaredSection(),
+                "下划线写法的节标题没被解析出来，system 会整片漏检");
         assertTrue(underscored.get(0).code() / 1000 == underscored.get(0).declaredSection() / 1000,
                 "在自己节里的正常声明被误判成归错段，探测器口径太严");
 

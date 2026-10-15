@@ -1,1 +1,1 @@
-<http://www.iocoder.cn/Spring-Boot/Validation/?enlev>
+<http://www.enlev.cn/Spring-Boot/Validation/?enlev>

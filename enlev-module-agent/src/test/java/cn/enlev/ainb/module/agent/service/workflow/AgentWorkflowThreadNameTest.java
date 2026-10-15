@@ -181,7 +181,7 @@ class AgentWorkflowThreadNameTest {
 
         // 命中的那 1 处必须在方法体内，不能是躲在类注释里的第二份「定义」
         String authority = Files.readString(
-                Paths.get("src", "main", "java", "cn", "iocoder", "enlev", "module", "agent",
+                Paths.get("src", "main", "java", "cn", "enlev", "ainb", "module", "agent",
                         "service", "workflow", AUTHORITY_IMPL), StandardCharsets.UTF_8);
         String body = methodBody(authority);
         assertEquals(1, occurrences(body, FORMAT_LITERAL),
@@ -251,7 +251,7 @@ class AgentWorkflowThreadNameTest {
 
     /** 读 service/workflow 下某个实现类的源码 */
     private static String readServiceSource(String fileName) throws IOException {
-        Path file = Paths.get("src", "main", "java", "cn", "iocoder", "enlev", "module", "agent",
+        Path file = Paths.get("src", "main", "java", "cn", "enlev", "ainb", "module", "agent",
                 "service", "workflow", fileName);
         assertTrue(Files.isRegularFile(file),
                 "找不到 " + file.toAbsolutePath() + "（工作目录应是模块根，与 NodeIoContractTest#mainSources 同一口径）");

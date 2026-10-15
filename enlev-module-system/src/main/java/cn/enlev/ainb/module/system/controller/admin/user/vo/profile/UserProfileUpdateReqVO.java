@@ -17,7 +17,7 @@ public class UserProfileUpdateReqVO {
     @Size(max = 30, message = "用户昵称长度不能超过 30 个字符")
     private String nickname;
 
-    @Schema(description = "用户邮箱", example = "enlev@iocoder.cn")
+    @Schema(description = "用户邮箱", example = "enlev@enlev.cn")
     @Email(message = "邮箱格式不正确")
     @Size(max = 50, message = "邮箱长度不能超过 50 个字符")
     private String email;

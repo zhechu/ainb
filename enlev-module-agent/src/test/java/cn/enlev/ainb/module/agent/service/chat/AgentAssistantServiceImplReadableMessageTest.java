@@ -207,7 +207,7 @@ public class AgentAssistantServiceImplReadableMessageTest extends BaseMockitoUni
     private static final Path SOURCE_ROOT = Paths.get("src", "main", "java");
 
     private static final Path ASSISTANT_IMPL = SOURCE_ROOT.resolve(
-            "cn.enlev.ainb/module/agent/service/chat/AgentAssistantServiceImpl.java");
+            "cn/enlev/ainb/module/agent/service/chat/AgentAssistantServiceImpl.java");
 
     private static boolean isCommentLine(String line) {
         String trimmed = line.trim();

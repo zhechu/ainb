@@ -1,1 +1,1 @@
-<https://www.iocoder.cn/Spring-Boot/Admin/?enlev>
+<https://www.enlev.cn/Spring-Boot/Admin/?enlev>

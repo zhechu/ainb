@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <h3>原文的来历</h3>
  * 2026-10-04 无头建表编排真发 run2（A4-d），Planner 第 2、3 轮各吐出一份畸形 DSL，
  * 后端日志 {@code [parseDsl]} 把整段原文记了下来，固化在
- * {@code enlev-ui-admin-vue3/_evidence/a4d-run2-round-dsl.txt}，
+ * {@code ainb-ui-admin-vue3/_evidence/a4d-run2-round-dsl.txt}，
  * 再原样拷进本模块 {@code src/test/resources/dsl-replay/}
  * （🔴 Java 测试不该反向去读前端仓库的文件，故拷一份而不是引用路径）。
  * 两轮的畸形形状<b>完全相同</b>：{@code preview_ddl} 节点的

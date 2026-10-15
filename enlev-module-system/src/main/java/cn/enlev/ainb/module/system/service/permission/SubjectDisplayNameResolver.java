@@ -59,7 +59,7 @@ import java.util.stream.Collectors;
  * <h3>展示格式</h3>
  *
  * 一律「标识（名称）」，与用户在角色/用户列表里看到的写法一致：
- * 角色 {@code super_admin（超级管理员）}、用户 {@code admin（芋道源码）}、
+ * 角色 {@code super_admin（超级管理员）}、用户 {@code admin（超级管理员）}、
  * 岗位 {@code ceo（董事长）}；部门与用户组没有编码，只显示名称；
  * SYSTEM / ALL 用 code 寻址（如 {@code bpm-engine}、{@code all-users}），code 本身就是它的身份。
  *
