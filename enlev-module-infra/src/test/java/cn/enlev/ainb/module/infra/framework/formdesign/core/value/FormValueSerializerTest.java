@@ -3,6 +3,9 @@ package cn.enlev.ainb.module.infra.framework.formdesign.core.value;
 import cn.enlev.ainb.framework.common.exception.ServiceException;
 import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.FormFieldsCodec;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.FieldMapping;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.SubTableBinding;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.TableBinding;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.contract.WidgetContractRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -237,6 +240,87 @@ public class FormValueSerializerTest extends BaseMockitoUnitTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> back =
                 (List<Map<String, Object>>) serializer.deserialize(form, db).get("items");
+        assertEquals(List.of("x", "y"), back.get(0).get("tags"));
+    }
+
+    // ==================== delimited 控件映射到 JSON 列 ====================
+
+    private TableBinding binding(String field, String jdbcType) {
+        FieldMapping mapping = new FieldMapping();
+        mapping.setColumn(field + "_col");
+        mapping.setJdbcType(jdbcType);
+        TableBinding binding = new TableBinding();
+        binding.setFieldMapping(Map.of(field, mapping));
+        return binding;
+    }
+
+    private TableBinding subBinding(String subField, String field, String jdbcType) {
+        FieldMapping mapping = new FieldMapping();
+        mapping.setColumn(field + "_col");
+        mapping.setJdbcType(jdbcType);
+        SubTableBinding subTable = new SubTableBinding();
+        subTable.setField(subField);
+        subTable.setTable("biz_detail");
+        subTable.setFieldMapping(Map.of(field, mapping));
+        TableBinding binding = new TableBinding();
+        binding.setSubTables(List.of(subTable));
+        return binding;
+    }
+
+    @Test
+    @DisplayName("⚠️ 多选映射到 JSON 列：改存 JSON 串 —— 逗号串永远不是合法 JSON，写进去必被数据库拒绝")
+    void testDelimitedOnJsonColumn() {
+        String form = fields(widget("checkbox", "tags", "标签"));
+        TableBinding binding = binding("tags", "JSON");
+
+        Map<String, Object> db = serializer.serialize(form,
+                data("tags", List.of("微生物", "重金属")), binding);
+        assertEquals("[\"微生物\",\"重金属\"]", db.get("tags"));
+
+        // 读方向必须成对：JSON 串解析回数组，而不是按逗号切出 ["[\"微生物\"", " \"重金属\"]"]
+        assertEquals(List.of("微生物", "重金属"),
+                serializer.deserialize(form, db, binding).get("tags"));
+    }
+
+    @Test
+    @DisplayName("JSON 列上的空数组存 []，读回来是空数组")
+    void testDelimitedOnJsonColumnEmpty() {
+        String form = fields(widget("checkbox", "tags", "标签"));
+        TableBinding binding = binding("tags", "JSON");
+
+        Map<String, Object> db = serializer.serialize(form, data("tags", List.of()), binding);
+        assertEquals("[]", db.get("tags"));
+        assertEquals(List.of(), serializer.deserialize(form, db, binding).get("tags"));
+    }
+
+    @Test
+    @DisplayName("多选映射到 VARCHAR 列仍存分隔串 —— 存量数据不受影响")
+    void testDelimitedOnStringColumnUnchanged() {
+        String form = fields(widget("checkbox", "tags", "标签"));
+        TableBinding binding = binding("tags", "VARCHAR");
+
+        Map<String, Object> db = serializer.serialize(form, data("tags", List.of("a", "b")), binding);
+        assertEquals("a,b", db.get("tags"));
+        assertEquals(List.of("a", "b"), serializer.deserialize(form, db, binding).get("tags"));
+    }
+
+    @Test
+    @DisplayName("⚠️ 子表明细里的多选列映射到 JSON 列同样升级")
+    void testSubTableColumnOnJsonColumn() {
+        String form = fields("{\"type\":\"group\",\"field\":\"items\",\"title\":\"明细\",\"props\":{\"rule\":["
+                + widget("checkbox", "tags", "标签") + "]}}");
+        TableBinding binding = subBinding("items", "tags", "JSON");
+        Map<String, Object> row = data("tags", List.of("x", "y"));
+
+        Map<String, Object> db = serializer.serialize(form, data("items", List.of(row)), binding);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) db.get("items");
+        assertEquals("[\"x\",\"y\"]", rows.get(0).get("tags"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> back =
+                (List<Map<String, Object>>) serializer.deserialize(form, db, binding).get("items");
         assertEquals(List.of("x", "y"), back.get(0).get("tags"));
     }
 

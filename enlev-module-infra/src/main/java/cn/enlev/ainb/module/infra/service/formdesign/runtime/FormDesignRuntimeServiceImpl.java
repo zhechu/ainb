@@ -448,7 +448,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         // ⚠️ 转换结果单独放一份，不覆盖 data —— 服务端扩展点的 after 钩子拿的是 data，
         // 它看到的应当和 before 一样是数组，而不是拼好的串。
         // 「按值查库」的那两步（唯一性、业务主键）也要用落库形态：它们比对的是列里的值
-        Map<String, Object> dbData = valueSerializer.serialize(design.getFormFields(), data);
+        Map<String, Object> dbData = valueSerializer.serialize(design.getFormFields(), data, binding);
 
 
         // 超长值拦截。⚠️ 必须量【落库形态】的 dbData，不是逻辑形态的 data ——
@@ -562,7 +562,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
                 design, FormSubmitContext.Operation.UPDATE, pkValue, data, userId);
 
         // 落库形态。理由同 create：扩展点的 after 钩子仍拿逻辑形态的 data
-        Map<String, Object> dbData = valueSerializer.serialize(design.getFormFields(), data);
+        Map<String, Object> dbData = valueSerializer.serialize(design.getFormFields(), data, binding);
 
 
         // 超长值拦截。⚠️ 必须量【落库形态】的 dbData，不是逻辑形态的 data ——
@@ -1224,7 +1224,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         // 还原落库形态：JSON 串 / 分隔串 → 数组。必须与写入成对，
         // 只写不读的表现是「提交成功了，打开却是一串原始字符串」。
         // 放在脱敏之前：脱敏按字段处理值，让它看到还原后的形态更直观
-        mainRow = valueSerializer.deserialize(design.getFormFields(), mainRow);
+        mainRow = valueSerializer.deserialize(design.getFormFields(), mainRow, binding);
         // 时间类值统一成字符串再下发。Jackson 对 java.sql.Date 的默认写法是纪元毫秒数，
         // 而日期控件被 form-create 补了 valueFormat，解析不了毫秒数 ——
         // 表现是「编辑时选过日期，再打开却是空的」。详见 TemporalValueCoercer
@@ -1430,7 +1430,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         }
         // 只还原这一个字段，不回传整行 —— 整行会把同一条记录上别的脱敏字段
         // 一并带出去，等于一次点击解开了所有敏感列
-        Map<String, Object> row = valueSerializer.deserialize(design.getFormFields(), rows.get(0));
+        Map<String, Object> row = valueSerializer.deserialize(design.getFormFields(), rows.get(0), binding);
         // ⚠️ 审计记在【真的取到值之后】，而不是入口处 ——
         // 记在入口的话，「数据不存在」「字段没配脱敏」这些根本没看到东西的请求
         // 也会留下一条「查看了明文」，久了这张表就没人信了。
@@ -1543,7 +1543,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         if (rows.isEmpty()) {
             return List.of();
         }
-        rows = valueSerializer.deserializeAll(targetDesign.getFormFields(), rows);
+        rows = valueSerializer.deserializeAll(targetDesign.getFormFields(), rows, binding);
         rows = TemporalValueCoercer.normalizeRows(rows);
         // 脱敏照做：被带出的字段里完全可能有手机号
         rows = dataMasker.maskAll(targetDesign.getFormFields(), rows);
@@ -1636,7 +1636,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         mergeSubTablesBatch(dataSourceId, design, binding, list);
 
         // 还原落库形态，理由同 get
-        list = valueSerializer.deserializeAll(design.getFormFields(), list);
+        list = valueSerializer.deserializeAll(design.getFormFields(), list, binding);
         // 时间类值统一成字符串，理由同 get
         list = TemporalValueCoercer.normalizeRows(list);
         list = dataMasker.maskAll(design.getFormFields(), list);
@@ -1976,7 +1976,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
 
         // 4. 脱敏。导出是三个出口里泄露量最大的一个 —— 一次导出上万行明文，
         //    而它又最容易被忘记（列表页看着是脱敏的，导出却是明文）
-        rows = valueSerializer.deserializeAll(design.getFormFields(), rows);
+        rows = valueSerializer.deserializeAll(design.getFormFields(), rows, binding);
         // 时间类值统一。⚠️ 仍然要做：它把 java.sql.Date 这类转成字符串，
         // 而 ExportCellRenderer 再把字符串解析回 LocalDate —— 看着绕，
         // 但中间这一步是脱敏与子表合并都依赖的既有约定，绕开它风险更大

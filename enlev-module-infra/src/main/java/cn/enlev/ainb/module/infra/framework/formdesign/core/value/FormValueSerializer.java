@@ -3,6 +3,10 @@ package cn.enlev.ainb.module.infra.framework.formdesign.core.value;
 import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.common.util.json.JsonUtils;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.FormFieldsCodec;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.FieldMapping;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.SubTableBinding;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.TableBinding;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.contract.JdbcTypeFamily;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.contract.WidgetContract;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.contract.WidgetContractRegistry;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -14,6 +18,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,7 +94,24 @@ public class FormValueSerializer {
      * @return 落库形态的数据
      */
     public Map<String, Object> serialize(String formFieldsJson, Map<String, Object> data) {
-        return convert(formFieldsJson, data, true);
+        return serialize(formFieldsJson, data, null);
+    }
+
+    /**
+     * 把提交数据转成可直接交给 JDBC 的形态（带表绑定）
+     *
+     * 绑定里的 {@code jdbcType} 用于修正契约的落库形态：多选这类 delimited 控件
+     * 映射到 JSON 列时必须改存 JSON 串，见 {@link #resolveMode}。运行时写库路径
+     * 一律走本重载；两参版本只在拿不到绑定的场景（如单测）使用。
+     *
+     * @param formFieldsJson 表单字段规则 JSON
+     * @param data           提交数据。本方法不修改入参
+     * @param binding        表绑定配置，可为 null
+     * @return 落库形态的数据
+     */
+    public Map<String, Object> serialize(String formFieldsJson, Map<String, Object> data,
+                                         TableBinding binding) {
+        return convert(formFieldsJson, data, true, binding);
     }
 
     // ==================== 读方向 ====================
@@ -100,7 +122,17 @@ public class FormValueSerializer {
      * @param row 数据行。本方法不修改入参
      */
     public Map<String, Object> deserialize(String formFieldsJson, Map<String, Object> row) {
-        return convert(formFieldsJson, row, false);
+        return deserialize(formFieldsJson, row, null);
+    }
+
+    /**
+     * 把一行落库数据还原成前端要的形态（详情用，带表绑定）
+     *
+     * @param row 数据行。本方法不修改入参
+     */
+    public Map<String, Object> deserialize(String formFieldsJson, Map<String, Object> row,
+                                           TableBinding binding) {
+        return convert(formFieldsJson, row, false, binding);
     }
 
     /**
@@ -108,10 +140,19 @@ public class FormValueSerializer {
      */
     public List<Map<String, Object>> deserializeAll(String formFieldsJson,
                                                     List<Map<String, Object>> rows) {
+        return deserializeAll(formFieldsJson, rows, null);
+    }
+
+    /**
+     * 把多行落库数据还原成前端要的形态（列表与导出用，带表绑定）
+     */
+    public List<Map<String, Object>> deserializeAll(String formFieldsJson,
+                                                    List<Map<String, Object>> rows,
+                                                    TableBinding binding) {
         if (rows == null || rows.isEmpty()) {
             return rows;
         }
-        List<StoredField> fields = parseStoredFields(formFieldsJson);
+        List<StoredField> fields = parseStoredFields(formFieldsJson, binding);
         if (fields.isEmpty()) {
             return rows;
         }
@@ -125,11 +166,11 @@ public class FormValueSerializer {
     // ==================== 转换 ====================
 
     private Map<String, Object> convert(String formFieldsJson, Map<String, Object> data,
-                                        boolean toDatabase) {
+                                        boolean toDatabase, TableBinding binding) {
         if (data == null) {
             return null;
         }
-        List<StoredField> fields = parseStoredFields(formFieldsJson);
+        List<StoredField> fields = parseStoredFields(formFieldsJson, binding);
         if (fields.isEmpty()) {
             return data;
         }
@@ -312,22 +353,78 @@ public class FormValueSerializer {
      * 兜了会把「前端传错了类型」变成一个看不见的自动修正。
      */
     public List<StoredField> parseStoredFields(String formFieldsJson) {
+        return parseStoredFields(formFieldsJson, null);
+    }
+
+    /**
+     * 从表单字段规则里提取需要转换的字段（带表绑定）
+     *
+     * 绑定提供每个字段实际映射到的列类型族 —— 契约里的 storage 只是控件的
+     * 【默认】落库形态，同一个控件映射到不同族的列时形态可以不同，见 {@link #resolveMode}。
+     */
+    public List<StoredField> parseStoredFields(String formFieldsJson, TableBinding binding) {
+        Map<String, JdbcTypeFamily> columnFamilies = buildColumnFamilies(binding);
         List<StoredField> result = new ArrayList<>();
         for (String rule : FormFieldsCodec.read(formFieldsJson)) {
             Map<String, Object> node = JsonUtils.parseObjectQuietly(rule,
                     new TypeReference<Map<String, Object>>() {});
             if (node != null) {
-                collect(node, result, null);
+                collect(node, result, null, columnFamilies);
             }
         }
         return result;
     }
 
+    /**
+     * 从表绑定里收集「字段 → 列类型族」
+     *
+     * 键带子表前缀：主表与子表可能出现同名 field，而它们的列类型各自独立。
+     * 绑定为 null（拿不到绑定的场景）时返回空表 —— 一律按契约默认形态处理。
+     */
+    private Map<String, JdbcTypeFamily> buildColumnFamilies(TableBinding binding) {
+        if (binding == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, JdbcTypeFamily> families = new HashMap<>();
+        if (binding.getFieldMapping() != null) {
+            binding.getFieldMapping().forEach((field, mapping) -> {
+                JdbcTypeFamily family = familyOf(mapping);
+                if (family != null) {
+                    families.put(columnKey(null, field), family);
+                }
+            });
+        }
+        if (binding.getSubTables() != null) {
+            for (SubTableBinding subTable : binding.getSubTables()) {
+                if (subTable.getField() == null || subTable.getFieldMapping() == null) {
+                    continue;
+                }
+                subTable.getFieldMapping().forEach((field, mapping) -> {
+                    JdbcTypeFamily family = familyOf(mapping);
+                    if (family != null) {
+                        families.put(columnKey(subTable.getField(), field), family);
+                    }
+                });
+            }
+        }
+        return families;
+    }
+
+    private JdbcTypeFamily familyOf(FieldMapping mapping) {
+        return mapping == null ? null
+                : contractRegistry.resolveJdbcTypeFamily(mapping.getJdbcType());
+    }
+
+    private static String columnKey(String subField, String field) {
+        return (subField == null ? "" : subField) + "\0" + field;
+    }
+
     @SuppressWarnings("unchecked")
-    private void collect(Map<String, Object> node, List<StoredField> result, String subField) {
+    private void collect(Map<String, Object> node, List<StoredField> result, String subField,
+                         Map<String, JdbcTypeFamily> columnFamilies) {
         String type = node.get("type") instanceof String t ? t : null;
         String field = node.get("field") instanceof String f && StrUtil.isNotBlank(f) ? f : null;
-        Mode mode = resolveMode(type);
+        Mode mode = resolveMode(type, columnFamilies.get(columnKey(subField, field)));
         if (field != null && mode != null) {
             StoredField stored = new StoredField();
             stored.setField(field);
@@ -342,7 +439,7 @@ public class FormValueSerializer {
                 && ((Map<String, Object>) propsMap).get("rule") instanceof List<?> innerRules) {
             for (Object inner : innerRules) {
                 if (inner instanceof Map<?, ?> innerMap) {
-                    collect((Map<String, Object>) innerMap, result, field);
+                    collect((Map<String, Object>) innerMap, result, field, columnFamilies);
                 }
             }
         }
@@ -350,25 +447,31 @@ public class FormValueSerializer {
             for (Object child : list) {
                 if (child instanceof Map<?, ?> childMap) {
                     // 布局容器不改变归属，原样把子表信息传下去
-                    collect((Map<String, Object>) childMap, result, subField);
+                    collect((Map<String, Object>) childMap, result, subField, columnFamilies);
                 }
             }
         }
     }
 
     /**
-     * 按控件契约决定转换方式
+     * 按控件契约与实际映射到的列类型族决定转换方式
+     *
+     * <p>🔴 delimited → JSON 的升级修的是一处实测 bug：多选拼出的逗号串永远不是合法 JSON，
+     * 这类控件映射到 JSON 列时写入必被数据库拒绝（{@code Invalid JSON text}，对外是无从
+     * 下手的 500）；读方向按逗号切 JSON 串又会把值切碎成 {@code ["[\"a\"", " \"b\"]"]}。
+     * JSON 列装得下任何数组，故该组合下改存 JSON 串是唯一正确形态；
+     * STRING / TEXT 列保持分隔串，存量数据不受影响。
      *
      * @return 不需要转换时返回 null
      */
-    private Mode resolveMode(String type) {
+    private Mode resolveMode(String type, JdbcTypeFamily family) {
         WidgetContract contract = contractRegistry.get(type);
         if (contract == null || contract.getStorage() == null) {
             return null;
         }
         return switch (contract.getStorage()) {
             case STORAGE_JSON -> Mode.JSON;
-            case STORAGE_DELIMITED -> Mode.DELIMITED;
+            case STORAGE_DELIMITED -> family == JdbcTypeFamily.JSON ? Mode.JSON : Mode.DELIMITED;
             case STORAGE_SCALAR -> contractRegistry.isFileWidget(type) ? Mode.FIRST_URL : null;
             default -> null;
         };
