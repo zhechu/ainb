@@ -243,6 +243,50 @@ class WidgetContractRegistryTest {
         assertNull(registry.resolveJdbcTypeFamily("SOME_VENDOR_SPECIFIC_TYPE"));
     }
 
+    // ==================== 一列两个候选类型名时挑哪个（B17） ====================
+
+    // JDBC 元数据给同一列两种说法：驱动报的 TYPE_NAME 与 java.sql.Types 那侧的枚举名。
+    // 后者是压扁过的词表 —— MySQL 的 json 与 text 同为 LONGVARCHAR，「这列是 json」只有前者知道。
+    // 而这个事实丢了会炸在写库那一刻：FormValueSerializer 只在 JSON 族时把多选存成 JSON 串，
+    // 归到 TEXT 族就拼逗号串，「微生物,重金属」写进 json 列被 MySQL 拒（Invalid JSON text）。
+
+    @Test
+    @DisplayName("🔴 json 列：驱动名 JSON 胜出，枚举名 LONGVARCHAR 会把「是 json」这件事抹掉")
+    void testJsonColumnPrefersDriverTypeName() {
+        assertEquals("JSON", registry.resolveColumnTypeName("JSON", "LONGVARCHAR"));
+        // 挑出来的名字必须真能归到 JSON 族，否则这一挑等于白挑
+        assertEquals(JdbcTypeFamily.JSON,
+                registry.resolveJdbcTypeFamily(registry.resolveColumnTypeName("JSON", "LONGVARCHAR")));
+    }
+
+    @Test
+    @DisplayName("契约认不得驱动名时沿用枚举名：ENUM 归 STRING 族的信息不能丢")
+    void testUnknownDriverTypeNameFallsBackToEnumName() {
+        // enum 列：驱动报 ENUM（关键字表里没有），枚举名 CHAR 归 STRING 族。
+        // 无脑用驱动名的话这一列会变成「未知族」，ValueLengthGuard 的超长拦截随之失效
+        assertEquals("CHAR", registry.resolveColumnTypeName("ENUM", "CHAR"));
+        assertEquals(JdbcTypeFamily.STRING, registry.resolveJdbcTypeFamily("CHAR"));
+        assertEquals("OTHER", registry.resolveColumnTypeName("GEOMETRY", "OTHER"));
+    }
+
+    @Test
+    @DisplayName("两个名字归同一族时随便挑哪个都不影响下游：常见列一律原样")
+    void testSameFamilyColumnsUnaffected() {
+        assertEquals("VARCHAR", registry.resolveColumnTypeName("VARCHAR", "VARCHAR"));
+        assertEquals("TEXT", registry.resolveColumnTypeName("TEXT", "LONGVARCHAR"));
+        assertEquals("BIGINT", registry.resolveColumnTypeName("BIGINT", "BIGINT"));
+        assertEquals("DATETIME", registry.resolveColumnTypeName("DATETIME", "TIMESTAMP"));
+        assertEquals("BIT", registry.resolveColumnTypeName("BIT", "BIT"));
+    }
+
+    @Test
+    @DisplayName("驱动没报类型名时退回枚举名，两个都没有就是 null")
+    void testMissingDriverTypeName() {
+        assertEquals("LONGVARCHAR", registry.resolveColumnTypeName(null, "LONGVARCHAR"));
+        assertEquals("VARCHAR", registry.resolveColumnTypeName("  ", "VARCHAR"));
+        assertNull(registry.resolveColumnTypeName(null, null));
+    }
+
     // ==================== 列类型兼容 ====================
 
     @Test

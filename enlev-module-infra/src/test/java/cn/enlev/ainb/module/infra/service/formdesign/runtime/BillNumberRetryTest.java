@@ -137,7 +137,13 @@ public class BillNumberRetryTest extends BaseMockitoUnitTest {
         when(submitProcessor.before(any(), any(), any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(3));
         // 落库形态转换同样原样返回。它排在填号之后，返回的那一份才是写库用的数据
-        when(valueSerializer.serialize(any(), any()))
+        // 🔴 打的必须是【三参】那个重载：运行时写库路径一律走它（FormDesignRuntimeServiceImpl
+        //    的 createInTransaction / updateInTransaction 都把 TableBinding 传进去了），
+        //    两参版本只是拿不到绑定时的便捷入口 —— FormValueSerializer#serialize 的注释里
+        //    「两参版本只在单测使用」这句对本类并不成立，本类测的正是运行时写库路径。
+        //    桩打错重载不是「宽松一点」：STRICT_STUBS 会判 PotentialStubbingProblem，
+        //    五个用例全红在 setUp 上，看起来像重试逻辑坏了，其实一次都没跑到重试。
+        when(valueSerializer.serialize(any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(1));
     }
 

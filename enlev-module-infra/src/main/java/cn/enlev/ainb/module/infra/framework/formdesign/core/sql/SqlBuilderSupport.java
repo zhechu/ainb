@@ -483,36 +483,43 @@ public class SqlBuilderSupport {
             String col = guard.validateColumn(dataSourceId, tableName, column, declaredColumns);
             OperatorEnum operator = guard.validateOperator(condition.getOperator());
             appendOneCondition(prefix + guard.quote(col), operator, condition.getValue(),
-                    condition.getValue2(), whereClauses, params);
+                    condition.getValue2(), whereClauses, params, condition.getStoredShape());
         }
     }
 
     /**
-     * 按操作符生成单个条件片段
+     * 按操作符生成单个条件片段（标量列）
      *
      * 操作符来自枚举，值全部走 ? 参数绑定。
      */
     void appendOneCondition(String quotedCol, OperatorEnum operator,
                                     Object value, Object value2,
                                     List<String> whereClauses, List<Object> params) {
+        appendOneCondition(quotedCol, operator, value, value2, whereClauses, params, null);
+    }
+
+    /**
+     * 按操作符生成单个条件片段
+     *
+     * 操作符来自枚举，值全部走 ? 参数绑定。
+     *
+     * @param storedShape 该列的多值落库形态；null 表示按标量处理，行为与历史逐字节一致
+     */
+    void appendOneCondition(String quotedCol, OperatorEnum operator,
+                                    Object value, Object value2,
+                                    List<String> whereClauses, List<Object> params,
+                                    MultiValueShape storedShape) {
+        if (storedShape != null
+                && appendMultiValueCondition(quotedCol, operator, value,
+                        whereClauses, params, storedShape)) {
+            return;
+        }
         switch (operator) {
             case IS_NULL -> whereClauses.add(quotedCol + " IS NULL");
             case IS_NOT_NULL -> whereClauses.add(quotedCol + " IS NOT NULL");
-            case LIKE -> {
-                if (isBlankValue(value)) return;
-                whereClauses.add(quotedCol + " LIKE ?");
-                params.add("%" + value + "%");
-            }
-            case LEFT_LIKE -> {
-                if (isBlankValue(value)) return;
-                whereClauses.add(quotedCol + " LIKE ?");
-                params.add("%" + value);
-            }
-            case RIGHT_LIKE -> {
-                if (isBlankValue(value)) return;
-                whereClauses.add(quotedCol + " LIKE ?");
-                params.add(value + "%");
-            }
+            case LIKE -> appendLike(quotedCol, value, whereClauses, params, "%", "%");
+            case LEFT_LIKE -> appendLike(quotedCol, value, whereClauses, params, "%", "");
+            case RIGHT_LIKE -> appendLike(quotedCol, value, whereClauses, params, "", "%");
             case IN -> {
                 List<?> values = toList(value);
                 if (values.isEmpty()) return;
@@ -532,6 +539,145 @@ public class SqlBuilderSupport {
                 params.add(value);
             }
         }
+    }
+
+    /**
+     * 模糊匹配。值是集合时逐项 OR —— 见 {@link #appendMultiValueCondition} 里同型的说明
+     */
+    private void appendLike(String quotedCol, Object value,
+                            List<String> whereClauses, List<Object> params,
+                            String prefix, String suffix) {
+        if (isBlankValue(value)) return;
+        List<?> values = value instanceof Collection<?> || value instanceof Object[]
+                ? toList(value) : List.of(value);
+        if (values.isEmpty()) return;
+        List<String> parts = new ArrayList<>(values.size());
+        for (Object item : values) {
+            if (isBlankValue(item)) continue;
+            parts.add(quotedCol + " LIKE ?");
+            params.add(prefix + item + suffix);
+        }
+        if (parts.isEmpty()) return;
+        whereClauses.add(parts.size() == 1 ? parts.get(0) : "(" + String.join(" OR ", parts) + ")");
+    }
+
+    /**
+     * 多值列（JSON 数组 / 分隔串）上的等值类条件
+     *
+     * <h3>判据是「包含」而不是「相等」</h3>
+     *
+     * 一行勾选了 {@code [微生物, 重金属]}，用户在查询区勾了 {@code 微生物}，
+     * 他想找的就是这一行。而 {@code col = '微生物'} 与
+     * {@code col IN ('微生物','重金属')} 都是在拿<b>整串</b>与<b>单项</b>比 ——
+     * 前者永远不等，后者只在「这行恰好只勾了一项」时碰巧相等。
+     *
+     * <p>那个「碰巧」正是本缺陷长期没被发现的原因：它不是查不出数据，
+     * 而是<b>查出一部分</b>，看上去像是数据本来就这么少。
+     *
+     * <h3>多个值之间是 OR</h3>
+     *
+     * 勾了 {@code 微生物} 与 {@code 重金属}，语义是「勾了其中任一项的行」——
+     * 与标量列上 {@code IN} 的语义一致。NE 则取反，是「一项都不含」。
+     *
+     * <h3>⚠️ NULL 行</h3>
+     *
+     * NE 不把 {@code col IS NULL} 的行算进来（{@code NOT JSON_CONTAINS(NULL, …)} 是 NULL）。
+     * 这与标量列上 {@code col <> ?} 的既有行为一致 —— 刻意保持一致，
+     * 否则同一个「不等于」在两种列上给出不同答案，比任一种单独的行为都难解释。
+     *
+     * @return true 表示已生成片段（含「值为空所以什么都不加」）；
+     *         false 表示这个操作符在多值列上没有专门语义，由调用方退回标量分支
+     *         —— 大小比较与 BETWEEN 对数组本来就没有意义，IS_NULL / IS_NOT_NULL
+     *         两种形态下写法相同，都不必在这里重写一遍
+     */
+    private boolean appendMultiValueCondition(String quotedCol, OperatorEnum operator, Object value,
+                                              List<String> whereClauses, List<Object> params,
+                                              MultiValueShape shape) {
+        List<?> values;
+        boolean negate;
+        switch (operator) {
+            case EQ, IN -> {
+                values = toList(value);
+                negate = false;
+            }
+            case NE -> {
+                values = toList(value);
+                negate = true;
+            }
+            case LIKE, LEFT_LIKE, RIGHT_LIKE -> {
+                // 模糊匹配对两种形态都成立：MySQL 会把 JSON 值转成文本再比，
+                // 分隔串本来就是文本。逐项 OR 的理由同上
+                if (isBlankValue(value)) return true;
+                appendLike(quotedCol, value, whereClauses, params, "%", "%");
+                return true;
+            }
+            default -> {
+                return false;
+            }
+        }
+        // 值为空 ⟹ 用户没勾任何一项 ⟹ 这个条件不成立，什么都不加。
+        // 🔴 不能生成一个空的 OR 链或空括号 —— 那是非法 SQL，会让整个列表页 500
+        values = values.stream().filter(item -> !isBlankValue(item)).toList();
+        if (values.isEmpty()) {
+            return true;
+        }
+
+        List<String> parts = new ArrayList<>(values.size());
+        for (Object item : values) {
+            parts.add(containsFragment(quotedCol, shape, params, item));
+        }
+        if (negate) {
+            // NE 要把每一项都排除掉。括号不能省 —— whereClauses 之间是用 AND 连的，
+            // 写成 NOT a OR b 会让取反只作用到第一项
+            whereClauses.add("(NOT (" + String.join(" OR ", parts) + "))");
+        } else {
+            whereClauses.add(parts.size() == 1
+                    ? parts.get(0)
+                    : "(" + String.join(" OR ", parts) + ")");
+        }
+        return true;
+    }
+
+    /**
+     * 「这一列包含这个值」的 SQL 片段，并把值追加进参数表
+     *
+     * <p>🔴 三种写法都<b>只支持 MySQL</b>：JSON_CONTAINS / JSON_QUOTE 是 MySQL 的 JSON 函数，
+     * FIND_IN_SET 是 MySQL 方言。这不是偷懒 —— 在线表单运行时本来就只支持主库
+     * （{@code FormDesignRuntimeServiceImpl#resolveDataSourceId} 对非主库直接抛错），
+     * 列名引号硬编码反引号、分页硬编码 LIMIT/OFFSET 也是同一件事。
+     * 真要支持第二种库，这三处与引号、分页要一起改。
+     */
+    private String containsFragment(String quotedCol, MultiValueShape shape,
+                                    List<Object> params, Object item) {
+        if (shape.json()) {
+            // JSON_QUOTE 把绑进来的裸字符串 a 变成合法 JSON 标量 "a"，
+            // 这样 JSON_CONTAINS 才是「数组里有没有这一项」而不是「JSON 文本相等」。
+            //
+            // ⚠️ 用 JSON_CONTAINS 而不是 JSON_OVERLAPS：后者要 MySQL 8.0.17+，
+            // 前者 5.7 就有。这里一次只比一项，用不上 OVERLAPS 的多对多语义
+            params.add(item);
+            return "JSON_CONTAINS(" + quotedCol + ", JSON_QUOTE(?))";
+        }
+        String separator = StrUtil.isEmpty(shape.separator()) ? "," : shape.separator();
+        if (",".equals(separator)) {
+            // FIND_IN_SET 是精确的按项匹配，不是子串匹配 ——
+            // 「微生物」不会命中「微生物学」。本仓库已有同型先例，
+            // 见 DataInterfaceMapper 里 tags 那一列的注释
+            params.add(item);
+            return "FIND_IN_SET(?, " + quotedCol + ") > 0";
+        }
+        // 分隔符可配（structural.delimitedSeparator），而 FIND_IN_SET 只认逗号。
+        // 这时改用「两侧补分隔符再做边界匹配」：把 a|b 变成 |a|b|，
+        // 找 |x| 就是精确的按项匹配，对任何分隔符都成立。
+        //
+        // 分隔符本身也走参数绑定，不内联进 SQL —— 它来自控件契约声明而不是代码常量，
+        // 内联等于把一个可改的配置值直接拼进语句
+        params.add(separator);
+        params.add(separator);
+        params.add(separator);
+        params.add(item);
+        params.add(separator);
+        return "CONCAT(?, " + quotedCol + ", ?) LIKE CONCAT('%', ?, ?, ?, '%')";
     }
 
     /**

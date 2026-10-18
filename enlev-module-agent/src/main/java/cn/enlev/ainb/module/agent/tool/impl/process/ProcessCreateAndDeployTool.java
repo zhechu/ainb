@@ -55,9 +55,13 @@ import static cn.enlev.ainb.module.agent.enums.ErrorCodeConstants.AGENT_TOOL_PAR
                 + "要改已有流程，先用 process_get_simple 取回完整节点树，"
                 + "在树上改完整体传回来 —— 传的是最终样子，没传的节点就是被删掉的节点。"
                 + "⚠️ 绑定在线表单（formDesignCode）时，那张表单必须是【已发布的既有表单】，"
-                + "且它的主表同时有 process_instance_id varchar(64) 与 process_status 两列"
+                + "且它的主表同时有 process_instance_id（STRING，长度不小于 64）"
+                + "与 process_status（整数型：TINYINT/INT/LONG）两列"
                 + "（process_instance_id 把表单数据关联到流程实例；process_status 只有主表单要，"
                 + "当节点表单绑时不要它），否则部署会被拒绝。"
+                + "🔴 这两列的类型写错不报错：建表、发布全都会成功，"
+                + "只有到这一步才被拒，而表已经建出来了、DDL 回滚不掉 —— "
+                + "建表时就照上面的类型写（判据由 datamodel_create 的生成后校验把着）。"
                 + "🔴 不要绑同一个 Plan 里用 form_save_draft 现建的表单：那只是【草稿】，"
                 + "而发布体检是对平台此刻状态做的只读快照 —— 编码写字面量当场就被拒，"
                 + "报出来的还是「表单不存在，可能已被删除」这句把原因说反的话"
@@ -332,9 +336,12 @@ public class ProcessCreateAndDeployTool implements AgentToolFunction {
                   用新 key = 新建一条流程
                 name（必填，字符串）：流程名称，如「采购申请审批」
                 formDesignCode（在线表单必填）：要绑定的表单编码，必须是【已发布的既有表单】。
-                  ⚠️ 它的主表必须同时有 process_instance_id varchar(64) 与 process_status 两列
+                  ⚠️ 它的主表必须同时有 process_instance_id（STRING，长度不小于 64）
+                  与 process_status（整数型：TINYINT/INT/LONG）两列
                   （主表单两列都要；只当节点表单绑时才只要前一列）；
-                  这张表若是同一 Plan 里用 datamodel_create 建的，建表时就要带上这两列
+                  这张表若是同一 Plan 里用 datamodel_create 建的，建表时就要带上这两列，
+                  且类型照上面写 —— process_status 建成 STRING 建表不会报错，
+                  只会让这一步永远过不去，而那时表已经建出来了、DDL 回滚不掉
                   🔴 但不要绑同一 Plan 里 form_save_draft 现建的那张表单 —— 无论编码写字面量
                   还是写它的输出占位符都不行：form_save_draft 只建【草稿】，而流程主表单要求【已发布】。
                   字面量会被发布体检当场拒（报的还是「表单不存在，可能已被删除」，那句把原因说反了：

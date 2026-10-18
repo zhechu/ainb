@@ -15,6 +15,7 @@ import cn.enlev.ainb.module.agent.framework.agent.core.engine.dsl.NodeDTO;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.dsl.TriggerDTO;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.dsl.VariableDTO;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.dsl.WorkflowDefDTO;
+import cn.enlev.ainb.module.agent.framework.agent.core.engine.executor.NodeExecutor;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.executor.NodeExecutorRegistry;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.io.NodeIoContract;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.support.StateTemplateResolver;
@@ -573,6 +574,13 @@ public class WorkflowDslValidator {
         // 🔴 紧挨着上面那条放：两条都在看 edges，且刻意不重叠 —— 那条问「端点解析得到吗、cases/default 有没有」，
         //    本条问「from 是不是真会写路由键的那种节点」。同一条坏边只会被其中一条点名，不会各说一遍。
         validateConditionalEdgeSources(def.getEdges(), def.getNodes(), result);
+        // 🔴 紧挨着 V25 放：两条问的是同一条条件边的两半 —— 那条问「from 会不会写路由键」，
+        //    本条问「它写出来的那个值 cases 里有没有」。V25 命中时本条一律沉默（豁免 ②），
+        //    所以同一条坏边只会被其中一条点名。挨着放也让作者在体检面板上看出它们是同一格配置的两侧。
+        validateRouteKeysCoveredByCases(def, result);
+        // 🔴 仍在看 edges，但问的是<b>另一件事</b>：上面几条都盯着条件边，本条盯着「普通出边挂了几条」。
+        //    与 V25/V26 不重叠 —— 那两条要求边是 conditional 才继续看，本条恰好只看非 conditional 的。
+        validateSinglePlainOutEdge(def.getEdges(), def.getNodes(), nodeIds, result);
         validateUnreachableNodes(def, graph, nodeIds, result);
         validateWrittenVarsDeclared(def, graph, declaredVars, result);
         // 🔴 紧挨着 V19 放：两条规则互补而不重叠（V19 管「下游另有挂起点」的出站丢失，
@@ -586,6 +594,11 @@ public class WorkflowDslValidator {
         // 🔴 排在 save_draft 那三条之前：它们的入口都是 configMap("args")，args 形状一坏就<b>静默跳过</b>，
         //    于是「控件名写错」这类真问题一条也报不出来。先说根因，模型才不会去改那些没病的字段。
         validateToolArgsShape(def, result);
+        // 🔴 V35 紧跟在 V21 之后：两条读的是<b>同一格</b> tool 节点的 args，而 V21 判的正是
+        //    「args 到底是不是个对象」—— args 形状一坏，V35 的 configMap("args") 拿到 null 就整趟静默跳过。
+        //    先让 V21 说根因，V35 才不至于在一个已经报过错的节点上再叠一条（一个根因只说一遍）。
+        //    同样必须排在 ToolResolver 与 V1/V2 之后：认不出的工具归那两条说，V35 一律沉默。
+        validateToolArgSubkeys(def.getNodes(), result, tools);
         // V22 与上面那条没有先后依赖（一个看 tool 的 args、一个看 script 的 code），挨着放只是同属「形状判据」
         validateScriptToolCalls(def, result);
         // 🔴 紧挨着 V22 放：两条读的是同一格 config（script 的 code），同一个节点被两条点名时
@@ -868,12 +881,12 @@ public class WorkflowDslValidator {
      * <p>🔴 方案里「这条约束目前没有任何强制点」的说法与实测不符：强制点是有的，
      * 真正的缺陷是它站在<b>可被数据推动</b>的地基上。见 {@code ToolResolver#declaredRiskOf}。
      *
-     * <p>⚠️ 一处刻意<b>不</b>复制的编译期规则：{@code agent_loop.tools[]} 只认内置注册表
-     * （{@code AgentLoopGraphBuilder} 里 {@code toolRegistry.get(name) == null} 就拒），
-     * 故自定义工具进 agent_loop 会由干跑那层报「未登记」。本方法按合流目录判定，
-     * 于是一个启用的只读自定义工具在这里不报错、在编译期报错 —— 两层合起来仍然拦得住，
-     * 不会给出假的「体检通过」。不在此复制那条规则是因为：将来编译期支持了自定义只读工具，
-     * 复制的那一份就会变成假拦截（D7 那类「副本各自漂移」）。
+     * <p>🔴 这里曾经有一条「刻意<b>不</b>复制的编译期规则」：{@code agent_loop.tools[]} 只认内置注册表，
+     * 自定义工具要等干跑那层报「未登记」，故本方法按合流目录判定会与编译期口径不一致 ——
+     * 当时靠「两层合起来仍然拦得住」把这笔账挂在那里。<b>B2 已把这笔账结清</b>：
+     * {@code AgentLoopGraphBuilder} 改走 {@code AgentToolCatalog}（内置注册表 ∪ 当前租户的工具管理目录），
+     * 与本方法同一份合流结果，启用的只读自定义工具两边都放行、写工具两边都拒。
+     * 那段说明留着只会让下一个读者以为还有一处口径分叉，故删。
      */
     private void validateToolRefs(WorkflowDefDTO def, ToolResolver tools, AgentValidateResult result) {
         List<NodeDTO> nodes = def.getNodes();
@@ -1464,6 +1477,153 @@ public class WorkflowDslValidator {
         return true;
     }
 
+    // ==================== tool.args 里占位符的子键不存在（V35） ====================
+
+    /**
+     * 抓 {@code {{$.root.sub…}}} 里的<b>根变量名</b>与<b>紧跟其后的第一个子键</b>（V35 用）。
+     *
+     * <p>🔴 与 {@link #PLACEHOLDER_ROOT} 的区别就是本条规则存在的全部理由：那个正则在第一个
+     * {@code .} 处<b>停手</b>，只拿到根，{@code .model.id} 整段被丢掉 —— 于是根解析得到就放行，
+     * 而运行期真正去走的是完整路径。子键这一段此前<b>谁都没看过</b>。
+     *
+     * <p>第 2 组刻意排除 {@code . [ ] } } 与空白：{@code StatePathNavigator} 支持 {@code arr[0]}、
+     * {@code arr[-1]} 这类下标段，本条只判<b>第一段的键名</b>存不存在，下标对不对不归它管
+     * （越界在运行期返回 null，与键名不存在是两件事，混在一起报会把人引向错的修法）。
+     * 键名允许中文（{@code datamodel_structure} 真有个键叫 {@code 改表须知}）。
+     */
+    private static final Pattern PLACEHOLDER_SUBKEY = Pattern.compile(
+            "\\{\\{\\s*\\$\\.([a-zA-Z][a-zA-Z0-9_]*)\\.([^.\\[\\]}\\s]+)");
+
+    /**
+     * {@code tool} 节点 {@code args} 里 {@code {{$.变量.子键}}} 的<b>子键</b>必须真在那个工具的返回里（V35）
+     *
+     * <h3>为什么是 error：写错的子键不报错，只安静地变成空串</h3>
+     * 实测（execution 217 / def 900217，2026-10-18）：{@code datamodel_create} 的
+     * {@code output_snapshot} 是 {@code {"create_out":{"id":358,"tableName":"biz_lab_sample",
+     * "columnCount":13,"message":"表 biz_lab_sample 已创建"}}} —— <b>扁平</b>，{@code id} 在顶层；
+     * 规划器却给下游 {@code datamodel_structure} 写了 {@code "id":"{{$.create_out.model.id}}"}。
+     * {@code .model} 那一段取不到，而 {@code StatePathNavigator.navigate} <b>刻意不抛</b>、
+     * 统一返回 null（见其类注释「任一段缺失、下标越界、路径畸形 → 统一 null」），
+     * {@code StateTemplateResolver.stringify(null)} 再把它变成 {@code ""}，
+     * 最后 {@code Long.parseLong("")} 抛出
+     * 「工具(datamodel_structure)的参数不合法：id 必须是数字，收到的是：」——
+     * 冒号后面是空的，看错误的人根本不知道那个值原本该是什么。
+     * 同一份 DSL 里另两处 {@code {{$.draft_out.id}}} 是<b>对的</b>，
+     * 所以这不是「模型不会写占位符」，是「它只能赌，而赌错没有任何回音」。
+     *
+     * <h3>模型为什么会赌 {@code .model.id}</h3>
+     * 建表的<b>入参</b>确实整块嵌在 {@code args.model} 里（见 {@code DataModelParamResolver.CREATE_PARAMS_SCHEMA}，
+     * 本文件 V21 那节也专门讲过这层嵌套），它把入参形状镜像成了出参形状。
+     * 而提示词那张「返回值形状」表此前<b>只渲染数组键</b>，{@code datamodel_create} 只声明了
+     * {@code warnings} —— 那个真正被下游要的标量 {@code id} 从来没被印给模型看过。
+     * 这一半在 {@code AgentToolFunction#resultKeys()} 与本类 V35 一起补齐：
+     * 提示词印出正确路径（让它一次写对），本条在体检阶段拦下写错的（不指望它每次都读对表）。
+     *
+     * <h3>🔴 为什么只判<b>已登记</b>的工具，未登记的一律沉默</h3>
+     * 与 V26 同一条纪律：<b>宁可漏报，不可误报</b>。误报会让规划期的自修正回路去改一个没病的地方，
+     * 每一轮都是一次真实计费；更坏的是它会把一份本来能跑的流程拦在体检外，
+     * 而用户看到的是一句「子键不存在」——他没法证明平台说错了。
+     * {@code resultKeys()} 返回空列表的意思是<b>「平台还没登记」而不是「它不回对象」</b>
+     * （51 个内置工具目前只登记了会被下游链式引用的一部分），所以空列表在这里必须当「不知道」处理。
+     * 这条边界写在 {@code AgentToolFunction#resultKeys()} 的 javadoc 里，改那边就要改这里。
+     *
+     * <h3>🔴 刻意<b>不</b>要求产出者是当前节点的祖先</h3>
+     * V18（{@link #validateReferenceReachability}）管的就是「产出者不在上游」，且它自己承认
+     * 「并行/循环/子流程的接线由编译器在编译期决定，静态可达性无法 100% 精确」，故只给警告。
+     * 本条问的是<b>另一件事</b>：那个变量<b>不管什么时候</b>被写，写进去的都是同一个工具的返回，
+     * 顶层键的集合与顺序无关。所以只要「全 DSL 里恰好有一个节点写这个键、且它是个已登记形状的 tool 节点」，
+     * 判据就是确定的 —— 不引入可达性，就不会继承它那份不确定性。
+     * 多于一个产出者时（同名 outputVar 被两个节点写）直接跳过：那时无法确定形状，猜就是误报。
+     *
+     * <h3>🔴 扫描范围只有 {@code args} 的<b>顶层字符串值</b>，与运行期逐字对齐</h3>
+     * {@code ToolNodeExecutor} 只对 args 的顶层 String 值做模板替换，嵌在 Map/List 里的<b>原样当字面串</b>
+     * 传下去（这条事实在 V21 那节也写着）。所以：
+     * <ul>
+     *   <li>扫得更宽（递归进 args 的嵌套对象）就会去判一些<b>运行期压根不解析</b>的字符串，
+     *       那些串里的 {@code {{$.x.y}} 是字面量}，报了就是误报；</li>
+     *   <li>扫 {@code llm} 节点的 {@code prompt} 同样能解析出空串，但后果轻得多
+     *       （模型看到一处空白，不会抛），且它走的是 {@code DslToStateGraphCompiler} 另一条模板路径 ——
+     *       要扩到那里得先核对那条路径的语法是否完全一致，<b>本轮没做</b>，登记为已知缺口。</li>
+     * </ul>
+     * 这个窄口径也是它与已被否决的 N17 的分界：N17 提的是「给 tool.args 的<b>任意深度</b>嵌套占位符加强制点」，
+     * 被否决是因为任意深度静态不可判；本条只判<b>一个特定槽位</b>（顶层字符串） against
+     * <b>一个可证明的事实</b>（工具代码里声明的顶层键），与 V6/V26 的窄口径同款。
+     *
+     * <h3>编号纪律（本条是 <b>V35</b>）</h3>
+     * 见 {@link #validateChatLegsWriteReply} 规则头那段权威源。⚠️ 「下一个可用号是几」只在那里说，本条不抄。
+     * 🔴 上面这一行<b>不能</b>改成别的句式：号域靠 grep 数它，换措辞就等于这条规则从号域里消失，
+     * 而没有任何测试会为它变红（判据本身写在那段权威源里，本处刻意不抄一遍，多抄一份就多一处自指噪声）。
+     */
+    private void validateToolArgSubkeys(List<NodeDTO> nodes, AgentValidateResult result,
+                                        ToolResolver tools) {
+        if (nodes == null || nodes.size() < 2) {
+            return;
+        }
+        // 「这个键有人写吗」只许有一份口径，故复用 collectProducers（V18/V24/V26 用的就是它）
+        Map<String, Set<String>> producers = collectProducers(nodes);
+        if (producers.isEmpty()) {
+            return;
+        }
+        Map<String, NodeDTO> nodesById = new HashMap<>();
+        for (NodeDTO n : nodes) {
+            if (n != null && StrUtil.isNotBlank(n.getId())) {
+                nodesById.putIfAbsent(n.getId(), n);
+            }
+        }
+        // toolId → 已登记的顶层键。空列表 = 未登记，缓存下来避免同一个工具在多个节点上反复解析
+        Map<String, List<String>> keysByTool = new HashMap<>();
+
+        for (int i = 0; i < nodes.size(); i++) {
+            NodeDTO node = nodes.get(i);
+            if (node == null || !"tool".equals(node.getType())) {
+                continue;
+            }
+            Map<String, Object> args = node.configMap("args");
+            if (args == null || args.isEmpty()) {
+                continue;
+            }
+            for (Map.Entry<String, Object> arg : args.entrySet()) {
+                // 只判顶层字符串值：与 ToolNodeExecutor 的替换范围逐字对齐，理由见方法注释
+                if (!(arg.getValue() instanceof String text) || !text.contains("{{")) {
+                    continue;
+                }
+                Matcher m = PLACEHOLDER_SUBKEY.matcher(text);
+                while (m.find()) {
+                    String root = m.group(1);
+                    String subKey = m.group(2);
+                    Set<String> producerIds = producers.get(root);
+                    if (producerIds == null || producerIds.size() != 1) {
+                        continue;
+                    }
+                    NodeDTO producer = nodesById.get(producerIds.iterator().next());
+                    if (producer == null || !"tool".equals(producer.getType())) {
+                        continue;
+                    }
+                    String producerTool = producer.configStr("toolId");
+                    if (StrUtil.isBlank(producerTool)) {
+                        continue;
+                    }
+                    List<String> known = keysByTool.computeIfAbsent(producerTool, tid -> {
+                        ResolvedTool t = tools.resolve(tid);
+                        return t.resolved() && t.exists() && t.shapeKnown() ? t.resultKeys() : List.of();
+                    });
+                    // 未登记 ⟹ 沉默（宁可漏报，理由见方法注释）
+                    if (known.isEmpty() || known.contains(subKey)) {
+                        continue;
+                    }
+                    result.addError("节点(%s) 的参数 %s 写了 {{$.%s.%s}}，但 %s 是工具 %s 的返回，"
+                                    + "它的顶层键只有：%s —— 没有 %s 这一层。"
+                                    + "运行期这段路径取不到值时会安静地变成空串（不报错），"
+                                    + "下游工具于是收到一个空值，报出来的那句往往指着别的地方"
+                                    + "（实测是「id 必须是数字，收到的是：」，冒号后面空的）。"
+                                    + "请从上面那份键名里挑一个；结果对象本身就是扁平的，没有中间层",
+                            displayId(node.getId(), i), arg.getKey(), root, subKey,
+                            root, producerTool, String.join(" / ", known), subKey);
+                }
+            }
+        }
+    }
+
     // ==================== form_save_draft 的选项来源（V29） ====================
 
     /**
@@ -1949,8 +2109,9 @@ public class WorkflowDslValidator {
      *
      * <h3>🔴 今天没有任何一层查这件事</h3>
      * <ul>
-     *   <li>运行期 {@code FormSaveDraftTool#loadColumnNullability} <b>读的就是这份列结构</b>，
-     *       但它只拿来把表单的 required 与列的 NOT NULL 对齐：列不存在时它取到的是 {@code null}，
+     *   <li>运行期 {@code FormFieldFactory#loadPhysicalSchema} <b>读的就是这份列结构</b>，
+     *       但它只拿来把表单的 required 与列的 NOT NULL 对齐、把 binding 的 jdbcType 归真：
+     *       列不存在时它取到的是 {@code null}，
      *       于是「对齐」安静地什么都不做，字段照样写进 fieldMapping；</li>
      *   <li>{@code FormSchemaValidator} 校验的是展开后的 rule 与 fieldMapping，查的是
      *       column 非空、jdbcType 非空、不许映射 {@code tenant_id} —— 它从不查库；</li>
@@ -2145,7 +2306,7 @@ public class WorkflowDslValidator {
     /**
      * 读一张已登记表的列名（小写、按库里的顺序）
      *
-     * <p>🔴 口径逐字照 {@code FormSaveDraftTool#loadColumnNullability}：
+     * <p>🔴 口径逐字照 {@code FormFieldFactory#loadPhysicalSchema}：
      * {@code getDataModelList()} 按表名大小写不敏感匹配出 id，再 {@code getStructure(id)}。
      * 那边是「读了结构但不拿它判合法性」，这边是「读同一份结构来判合法性」——
      * 两处必须一起改，否则会出现「校验说列在、运行期 required 对齐读的是另一张表」。
@@ -2655,7 +2816,9 @@ public class WorkflowDslValidator {
                             + "两条出路：①别为了拿一个人工闸口现造 BPM 流程："
                             + "会话触发用 hitl.confirm，无头触发用 hitl.bpm_approval 绑一个用户<b>点名的既有</b>流程标识；"
                             + "②用户确实要走一条新审批流时，把两件事拆开 —— 先让这张表单在【表单设计】里建好并发布"
-                            + "（主表要有 process_instance_id varchar(64) 与 process_status 两列），"
+                            + "（主表要有 process_instance_id（STRING，长度不小于 64）"
+                            + "与 process_status（整数型：TINYINT/INT/LONG）两列 —— 类型写错不报错，"
+                            + "只会让这张表单在流程那一步被标成「不可用」），"
                             + "本流程只负责发起审批，不负责建表单",
                     displayId(node.getId(), i), literal, String.join("、", creators));
         }
@@ -3288,9 +3451,19 @@ public class WorkflowDslValidator {
      * 节点参数里 {@code {{$.x}}} 的根变量必须解析得到
      *
      * <p>模型很爱写 {@code {{$.tableName}}} 这种「看起来像引用、其实谁都没产出」的占位符。
-     * 运行期解析不到时占位符会被<b>原样当成值</b>传给工具，表现是工具报「表名 {{$.tableName}}
-     * 不合法」——用户看到的是一次莫名其妙的失败，而根因在 DSL 生成期就该拦下。
-     * 这里把不可解析的引用列成错误回灌给模型，让它在自修正回路里改引用或写字面值。
+     * 运行期解析不到时它会被替成<b>空串</b>（{@code StatePathNavigator} 刻意「失败返回 null、绝不抛异常」，
+     * 类注释写着「应当替成空串让流程继续」；{@code StateTemplateResolver.stringify(null)} 再把它落成 {@code ""}），
+     * 表现是工具报「表名不合法」而引号里空的 —— 用户看到的是一次莫名其妙的失败，
+     * 而根因在 DSL 生成期就该拦下。这里把不可解析的引用列成错误回灌给模型，
+     * 让它在自修正回路里改引用或写字面值。
+     *
+     * <p>🔴 别把这句写成「占位符会被原样当成值传下去」—— 那是<b>错的</b>，且错了很久没人发现：
+     * 「原样传下去」只对<b>压根不做模板替换</b>的格子成立（{@code toolId}、
+     * {@code bpm_approval.bpmProcessDefKey}、{@code sub_workflow.workflowId} 三处，各自的规则头都点明了这一点），
+     * 本条判的恰恰是<b>会</b>被替换的格子。两种错法在界面上长得像（都是一次失败的执行），
+     * 但改法完全相反：前者要「别用占位符」，后者要「把路径写对」。
+     * 子键写错（{@code {{$.var.不存在的键}}}）是同一族里的第三种，归 {@link #validateToolArgSubkeys}（V35）：
+     * 它的根解析得到、故本条沉默，运行期同样落成空串。
      *
      * <h3>🔴 唯一的例外：{@code sub_workflow.outputMap} 的<b>取值表达式</b>按「父 ∪ 子」判（缺陷 E3-2）</h3>
      * 那一格的语义与其余所有格子<b>相反</b>：契约把它标成 {@code MODE_LITERAL} 并明写
@@ -3374,7 +3547,8 @@ public class WorkflowDslValidator {
             }
             for (String root : unresolvable) {
                 result.addError("节点(%s) 的参数引用了 {{$.%s}}，但 %s 既不在 variables[] 里、"
-                                + "也不是任何节点的 outputVar，运行期解析不到会把占位符原样当值传下去。"
+                                + "也不是任何节点的 outputVar，运行期这一格会被替成**空串**"
+                                + "（不是原样传下去），工具于是收到一个空值、报出来的那句往往指着别的地方。"
                                 + "请改引用已声明的变量或上游节点的 outputVar，或直接写字面值",
                         displayId(node.getId(), i), root, root);
             }
@@ -4711,6 +4885,278 @@ public class WorkflowDslValidator {
         }
     }
 
+    // ==================== 条件节点能给出的路由值没有对应的 case（V33） ====================
+
+    /**
+     * 条件节点<b>能给出的每个路由值</b>，都必须是它那条条件边 {@code cases} 的一个键（V33）
+     *
+     * <h3>为什么是 error：这条腿一次也走不到，而执行记录报成功</h3>
+     * 条件边是<b>纯读</b>的：{@code DslToStateGraphCompiler#addConditionalEdge} 拿节点写出的路由值去
+     * {@code routeMap} 里查目标，查不到就 {@code routeMap.containsKey(key) ? key : DEFAULT_ROUTE} —— 落 default。
+     * 于是 {@code cases} 里少一个键，对应的不是「报个错」，而是<b>那条分支永远走不到</b>，
+     * 没有异常、没有告警、执行状态是成功。与 V24/V25 同一档危害：<b>静默</b>。
+     *
+     * <h3>🔴 这条规矩早就写在提示词里了，只是从来没人校验</h3>
+     * {@code WorkflowDslPlannerPrompt} 的「边（edges[]）」一节明写：
+     * 「cases 的「路由键」要与该条件节点 config.branches[].target（或 condition.llm 的 choices）<b>逐字一致</b>」。
+     * 同一节里 V25 那半边（「from 只能是两种条件节点」）已落地成 error，<b>「逐字一致」这半边一直只是一句散文</b>：
+     * <ol>
+     *   <li>{@link #validateEdges} 只遍历 {@code cases} 的<b>值</b>问「这个目标解析得到吗」，
+     *       <b>从不看 cases 的键</b>，更不去问「源节点给得出这个键吗」；</li>
+     *   <li>深层干跑（{@code DslToStateGraphCompiler#dryRunValidate}）：{@code routeMap} 建得好好的，
+     *       键少一个不影响建图，只在运行期查不到时静默兜底；</li>
+     *   <li>运行期：见上。</li>
+     * </ol>
+     * 所以模型（或人）把 {@code target} 拼错一个字母、多打一个空格、或者<b>把 target 当成节点 id 来填</b>，
+     * 三层全都放过。最后一种是这里最常见的错法 —— {@code config.default} 与 {@code branches[].target}
+     * 装的都是<b>路由值</b>，只有 {@code cases} 的<b>值</b>和边的 {@code default} 才是节点 id，
+     * 提示词第「条件边」那一行与「config.default 填「拒绝」那条」那句说的正是这个区分。
+     *
+     * <h3>🔴 比对必须【逐字】，一个字符都不能宽容 —— 别 trim</h3>
+     * 三处写入/读取方全都不 trim：{@code RuleConditionNodeExecutor#execute} 是
+     * {@code route = String.valueOf(target)}、{@code LlmConditionNodeExecutor#matchChoice} 返回的是
+     * {@code String.valueOf(choice)} 原样（它对<b>模型输出</b>做 {@code equalsIgnoreCase}/{@code contains} 容错，
+     * 但返回的仍是 config 里写的那个字符串）、{@code addConditionalEdge} 建 {@code routeMap} 用的是
+     * {@code edge.getCases()} 的原样键。
+     * 于是本条也<b>只能</b>原样比：一旦在这里 trim 或忽略大小写，
+     * 「配置里差一个空格」这个<b>真缺陷</b>就会被体检判绿，而运行期照样落 default ——
+     * 校验器比运行期宽容，等于亲手造一个假绿。
+     * ⚠️ 也因此<b>不要</b>复用 {@link #addTrimmedKey}：那个是给 state 键名用的（键名确实到处 trim），
+     * 路由值不 trim，两者口径相反。
+     *
+     * <h3>🔴 只看 {@code branches[].target} 与 {@code choices}，<b>不看</b> {@code config.default}</h3>
+     * 提示词那句「逐字一致」点名的就是这两格。{@code config.default} 是「一个分支都没命中」的兜底路由值，
+     * 兜底的自然接手方本来就是<b>边的</b> {@code default}：作者没把它写进 cases，
+     * 说明他没打算给它专属目标，落边 default 正是他要的 —— <b>没有被顶替掉的意图</b>，也就没有静默损失。
+     * 而 {@code branches[].target} 是作者<b>逐条列出</b>的预期结果，列了却没映射就是那条腿丢了。
+     * ⚠️ 这一格必须留在射程外还有个实测理由：库里 def 416（PUBLISHED）正是
+     * {@code default:"rejected"} 而 cases 里没有 {@code rejected} 的形状，且跑得好好的 ——
+     * 算进来会让本条<b>拦住一个正在用的流程重新发布</b>。详见 {@link #collectRouteKeys}。
+     *
+     * <h3>豁免（四档，都不是漏）</h3>
+     * <ol>
+     *   <li><b>这个节点没有条件出边</b> —— 普通边压根不读路由键，节点写什么都无害；</li>
+     *   <li>{@code from} 解析不到已声明节点，或不是 {@link #ROUTE_KEY_WRITER_TYPES} 里那两种 ——
+     *       那是 V25 的根因（「cases 一条都命中不了」），本条沉默，一个根因只说一遍。
+     *       ⚠️ 顺带保住一份既有绿夹具：{@code WorkflowDslValidatorTest#validate_parallelJoinReferenceBothBranches_noWarning}
+     *       用的正是「{@code parallel} 出发的条件边」，{@code parallel} 不在写入方集合里，故本条不碰它；</li>
+     *   <li><b>哨兵 {@code __default__}</b> —— 它是「一个分支都没命中」的信号，
+     *       由<b>边的</b> {@code default}（{@code addConditionalEdge} 里 {@code routeMap.put(DEFAULT_ROUTE, ...)}）接手，
+     *       本来就不该出现在 {@code cases} 的键里。所以 {@link #collectRouteKeys} 末尾会把它摘掉。
+     *       ⚠️ 与之相邻但<b>刻意不在射程内</b>的另一件事：节点没写 {@code config.default} 时它给出的就是
+     *       {@code __default__}，若这条边<b>也没写</b> {@code default}，{@code routeMap} 里就没有这个键，
+     *       运行期会<b>响着</b>失败（SAA 查不到映射）—— 那不是静默缺陷，且修法与「补一个 case」不同，
+     *       混进同一条文案会让作者不知道该动哪一格；</li>
+     *   <li><b>内层图里的条件节点</b>（{@code iteration.body} / {@code parallel.branches}）——
+     *       按规范它们<b>不许</b>出现在 {@code edges[]}（V18 那节记着编译器硬性拒绝），
+     *       故天然落在豁免 ① 里，不需要专门判。</li>
+     * </ol>
+     *
+     * <h3>🔴 刻意不做的一件事：别去判「target 不许是布尔字面量」</h3>
+     * {@code target:"true"} + {@code cases={"true":...}} 是<b>能正常跑</b>的写法
+     * （路由值只是一个字符串标签，取什么值都行），仓库里已有这样的流程在跑。
+     * 把它判红会与提示词第「用 is_true 命中「同意」那条 target」那句自相矛盾，
+     * 也会让作者收到一条「你写错了」而其实他没写错 —— 假警报的代价是真警报没人看。
+     *
+     * <h3>编号纪律（本条是 <b>V33</b>）</h3>
+     * 见 {@link #validateChatLegsWriteReply} 规则头那段权威源。
+     */
+    private void validateRouteKeysCoveredByCases(WorkflowDefDTO def, AgentValidateResult result) {
+        List<EdgeDTO> edges = def.getEdges();
+        List<NodeDTO> nodes = def.getNodes();
+        if (edges == null || edges.isEmpty() || nodes == null || nodes.isEmpty()) {
+            return;
+        }
+        Map<String, NodeDTO> nodeById = new HashMap<>();
+        for (NodeDTO node : nodes) {
+            if (node != null && StrUtil.isNotBlank(node.getId())) {
+                // 重复 id 由 validateNodes 报；这里留第一个，只为拿到 config
+                nodeById.putIfAbsent(node.getId(), node);
+            }
+        }
+        for (EdgeDTO edge : edges) {
+            if (edge == null || !edge.isConditional()) {
+                continue;
+            }
+            NodeDTO source = edge.getFrom() == null ? null : nodeById.get(edge.getFrom());
+            // 豁免 ②：from 不合法 / 不是会写路由键的那两种节点 —— 归 V25 说
+            if (source == null || !ROUTE_KEY_WRITER_TYPES.contains(source.getType())) {
+                continue;
+            }
+            Set<String> missing = collectRouteKeys(source);
+            if (missing.isEmpty()) {
+                // 这个节点压根没列出路由值（branches 全空 / choices 全空），运行期它每次都给出
+                // __default__，由边的 default 接手 —— 没有「列了却没映射」的腿，本条无从判起
+                continue;
+            }
+            if (edge.getCases() != null) {
+                missing.removeAll(edge.getCases().keySet());
+            }
+            if (missing.isEmpty()) {
+                continue;
+            }
+            // 🔴 排序后再拼进文案：missing 是 LinkedHashSet（文档序），但 branches 与 config.default
+            //    来自两个不同的读取点，文档序对作者没有意义 —— 同一份草稿点两次「体检」若给出两种措辞，
+            //    用户会当成两次不同的结论，单测也没法断言这句话（V24 里同一条纪律）
+            List<String> shown = missing.stream().sorted()
+                    .map(key -> "「" + StrUtil.blankToDefault(key, "(空)") + "」")
+                    .toList();
+            // 一条边只报一条：修法是「把这几个键一起补进 cases」这一个动作，
+            // 按键拆成 N 条只是把同一格配置说 N 遍
+            String defaultLeg = StrUtil.isBlank(edge.getDefaultTarget())
+                    ? "（这条边没写 default，运行期会直接失败）"
+                    : "「" + edge.getDefaultTarget() + "」";
+            result.addError("节点(%s) 能给出的路由值 %s 在这条条件边的 cases 里没有对应的键："
+                            + "条件边是纯读的，编译器拿节点写出的路由值去 cases 里查目标，"
+                            + "查不到就落这条边的 default%s —— 于是那条分支一次也走不到，"
+                            + "而执行记录照样报成功。比对是【逐字】的（不 trim、不忽略大小写）："
+                            + "多一个空格、大小写不同、或把路由值写成了节点 id，都会落 default。"
+                            + "改法二选一：①把这些路由值补进 cases（键=路由值，值=目标节点 id）；"
+                            + "②改这个节点列出的路由值 —— condition.rule 改 branches[].target，"
+                            + "condition.llm 改 choices —— 让它们与 cases 已有的键逐字一致。"
+                            + "⚠️ 这两格装的都是【路由值】而不是节点 id："
+                            + "只有 cases 的值与边的 default 才是节点 id",
+                    source.getId(), abbreviate(shown), defaultLeg);
+        }
+    }
+
+    /**
+     * 摘出一个条件节点<b>运行期可能写出的全部路由值</b>（原样，不 trim）
+     *
+     * <p>形状判据与两个执行器逐条对齐：
+     * <ul>
+     *   <li>{@code condition.rule}：{@code RuleConditionNodeExecutor#execute} 对每个 Map 分支取
+     *       {@code branch.get("target")}，非 null 就 {@code String.valueOf(target)} 并 break。
+     *       静态看不出哪个分支会命中，所以这里把<b>所有</b>分支的 target 都算成「可能给出」——
+     *       宁可多列一个待核对的键，也不能漏掉那条真会走却走不到的腿；</li>
+     *   <li>{@code condition.llm}：{@code LlmConditionNodeExecutor#matchChoice} 只会返回
+     *       {@code String.valueOf(choice)}（{@code config.choices} 里的原样字符串）或 {@code defaultRoute}。</li>
+     * </ul>
+     *
+     * <p>🔴 <b>刻意不含 {@code config.default}</b>，两个理由：
+     * <ol>
+     *   <li><b>契约就是这么写的</b>：{@code WorkflowDslPlannerPrompt} 那句「cases 的「路由键」要与该条件节点
+     *       {@code config.branches[].target}（或 {@code condition.llm} 的 {@code choices}）逐字一致」
+     *       <b>只点名这两格</b>。本条是把那句散文变成 error，不是替它加一条它没说的要求；</li>
+     *   <li><b>语义上它本该落 default</b>：{@code config.default} 是「一个分支都没命中」的兜底路由值，
+     *       而兜底的自然接手方就是<b>边的</b> {@code default}。作者没把它写进 cases，
+     *       说明他压根没打算给它一个专属目标 —— 落边 default 正是他要的，<b>没有被顶替掉的意图</b>。
+     *       这与 {@code branches[].target} 相反：那一格是作者<b>逐条列出</b>的预期结果，
+     *       列了却没映射，就是那条腿丢了。</li>
+     * </ol>
+     * ⚠️ 这不是为了让测试变绿才收窄的：库里 def 416「设备管理表单创建与体检」（PUBLISHED）就是
+     * {@code branches=[{target:"approved"}]} + {@code default:"rejected"} + {@code cases={"approved":…}}
+     * 这个形状，且跑得好好的。把 {@code config.default} 算进来会让本条<b>拦住一个正在用的流程重新发布</b>，
+     * 而 {@code error} 是拦发布的 —— 那正是本文件一直在消灭的假警报。
+     *
+     * <p>🔴 末尾摘掉哨兵 {@code __default__}：它由<b>边的</b> {@code default} 接手，
+     * 本来就不该是 {@code cases} 的键，理由见 {@link #validateRouteKeysCoveredByCases} 豁免 ③。
+     * （{@code condition.llm} 没写 {@code config.default} 时给出的就是它；
+     * {@code condition.rule} 的分支 target 理论上也能写成它，一并摘掉。）
+     */
+    private Set<String> collectRouteKeys(NodeDTO node) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (RULE_CONDITION_TYPE.equals(node.getType())) {
+            for (Object branchObj : node.configList("branches")) {
+                if (!(branchObj instanceof Map<?, ?> branch)) {
+                    continue;
+                }
+                Object target = branch.get("target");
+                // ⚠️ 只判 null、不判空白：执行器同样只判 null，
+                //    target 写成空串时它照样把 "" 当路由值写出去（于是恒落 default）—— 那正是该报的
+                if (target != null) {
+                    keys.add(String.valueOf(target));
+                }
+            }
+        } else {
+            for (Object choice : node.configList("choices")) {
+                keys.add(String.valueOf(choice));
+            }
+        }
+        keys.remove(NodeExecutor.DEFAULT_ROUTE);
+        return keys;
+    }
+
+    // ==================== 一个节点最多一条普通出边（V34） ====================
+
+    /**
+     * 同一个 {@code from} 上挂着<b>两条及以上普通（非条件）出边</b> ⟹ error
+     *
+     * <h3>为什么是 error，而且为什么非得在体检里报</h3>
+     *
+     * SAA 把「一个节点有多条出边」当成 <b>parallel fan-out</b>，而 {@code CompiledGraph} 要求各分支
+     * 收敛到<b>同一个</b> target，否则 {@code compile()} 抛
+     * {@code GraphStateException: parallel node [X] must have only one target, but [A, B] have been found!}。
+     *
+     * <p>🔴 要害在<b>它哪一步才炸</b>：发布前体检走的是
+     * {@code DslToStateGraphCompiler#dryRunValidate} → {@code buildStateGraph}，<b>只建图、不 compile</b>。
+     * 于是这种 DSL 一路绿灯 —— 体检通过、发布成功、草稿卡上九个节点排得整整齐齐 ——
+     * 直到用户点「确认并运行」，{@code compile()} 才把上面那句框架原文甩出来：执行记录 FAILED，
+     * 而 {@code failed_at_node} 还是 NULL（图压根没跑起来，谈不上「失败在哪个节点」）。
+     * 用户看到的就是「AI 说计划没问题，我一确认它就崩，还不告诉我哪儿崩了」。
+     *
+     * <p>实测形状：定义 900215（AI 规划器把 {@code hitl.confirm} 的「同意 / 拒绝」画成了两条普通出边
+     * {@code confirm_publish→publish} 与 {@code confirm_publish→report_cancel}）。
+     *
+     * <h3>正确形状</h3>
+     *
+     * 分叉只能用<b>条件边</b>表达，而条件边的 from 只能是 condition.rule / condition.llm（V25）。
+     * hitl.confirm 要分「同意 / 拒绝」两条腿，就在它后面接一个 condition.rule，
+     * {@code var} 填 hitl 的 {@code approveVar}（确认节点会把归一化后的 approve/reject 写进那个键），
+     * 再由这个 condition.rule 出发画条件边。
+     *
+     * <h3>豁免（三档）</h3>
+     * <ol>
+     *   <li>{@code parallel} 节点：它的 fan-out 写在 {@code config.branches} 里，DSL 层面<b>只允许一条</b>
+     *       出边（join 目标），编译器另有一档「parallel 节点只能有一条出边」当场拒绝 —— 本条不重复报
+     *       （本类「一个根因只说一遍」的纪律）；</li>
+     *   <li>条件边：一条条件边指向多个目标是它的本职，不算分叉；</li>
+     *   <li>{@code from} 解析不到任何已声明节点：{@link #validateEdges} 已经报过。</li>
+     * </ol>
+     *
+     * <h3>编号纪律（本条是 <b>V34</b>）</h3>
+     * 见 {@link #validateChatLegsWriteReply} 规则头那段权威源。
+     */
+    private void validateSinglePlainOutEdge(List<EdgeDTO> edges, List<NodeDTO> nodes,
+                                            Set<String> nodeIds, AgentValidateResult result) {
+        if (edges == null || edges.size() < 2) {
+            return;
+        }
+        Set<String> parallelIds = new HashSet<>();
+        for (NodeDTO node : nodes) {
+            if (node != null && PARALLEL_TYPE.equals(node.getType()) && StrUtil.isNotBlank(node.getId())) {
+                parallelIds.add(node.getId());
+            }
+        }
+        // 用 LinkedHashMap：报错里的目标顺序要跟 edges[] 里的书写顺序一致，
+        // 模型自修正时才认得出自己写的是哪两条
+        Map<String, List<String>> plainTargets = new LinkedHashMap<>();
+        for (EdgeDTO edge : edges) {
+            if (edge == null || edge.isConditional()) {
+                continue;
+            }
+            String from = edge.getFrom();
+            // 豁免 ③：from 解析不到节点时 validateEdges 已经报过，这里再叠一条是同一个根因说两遍
+            if (!isResolvable(from, nodeIds) || parallelIds.contains(from)) {
+                continue;
+            }
+            plainTargets.computeIfAbsent(from, k -> new ArrayList<>())
+                    .add(StrUtil.blankToDefault(edge.getTo(), "(空)"));
+        }
+        for (Map.Entry<String, List<String>> entry : plainTargets.entrySet()) {
+            List<String> targets = entry.getValue();
+            if (targets.size() < 2) {
+                continue;
+            }
+            result.addError("节点(%s) 有 %d 条普通出边（分别指向 %s）：一个节点最多一条普通出边。"
+                            + "多条会被编译成并行分叉，而并行要求各分支收敛到同一个目标，"
+                            + "运行期会直接抛异常（体检阶段看不出来，点了运行才炸）。"
+                            + "要分叉就在它后面接一个 condition.rule，再由那个条件节点出发画一条条件边；"
+                            + "hitl.confirm 分「同意/拒绝」也是这个形状 —— condition.rule 的 var 填 approveVar",
+                    entry.getKey(), targets.size(), String.join("、", targets));
+        }
+    }
+
     // ==================== 不可达节点（V18） ====================
 
     /**
@@ -4901,17 +5347,18 @@ public class WorkflowDslValidator {
      * </ol>
      *
      * <p>🔴 顺带钉一个实测口径（缺陷 D4-07）：本文件的<b>校验规则号</b>是
-     * <b>V1~V16、V18~V32 —— 共 31 个号，唯一缺的是 V17</b>。
+     * <b>V1~V16、V18~V35 —— 共 34 个号，唯一缺的是 V17</b>。
      * V17 从来不是一条规则：它「结构上不可触发」这件事记在 {@code ChangeManifest#untrustedInputs} 与
      * {@code UntrustedInputTracer} 类注释「🔴 只报运行期真会流动的路径」那一节里，校验器这边压根没落地过。
      * 所以别处文档写的「V1~V19」「19 条校验」一律按
-     * 「<b>号有 31 个，其中 V17 结构上不可触发</b>」来读 —— 那个说法既不等于「V1 到 V19 都在」，
+     * 「<b>号有 34 个，其中 V17 结构上不可触发</b>」来读 —— 那个说法既不等于「V1 到 V19 都在」，
      * 也<b>不含 V20</b>（本条）、<b>V21</b>、<b>V22</b>、<b>V23</b>、<b>V24</b>、<b>V25</b>、
-     * <b>V26</b>、<b>V27</b>、<b>V28</b>、<b>V29</b>、<b>V30</b>、<b>V31</b> 与 <b>V32</b>。
-     * ⚠️ 这个「31」在补 V32 之前<b>就是错的</b>（写着 29，而当时号域已到 V31 = 30 个）：
+     * <b>V26</b>、<b>V27</b>、<b>V28</b>、<b>V29</b>、<b>V30</b>、<b>V31</b>、<b>V32</b>、<b>V33</b>、
+     * <b>V34</b> 与 <b>V35</b>。
+     * ⚠️ 这个数在补 V32 之前<b>就是错的</b>（写着 29，而当时号域已到 V31 = 30 个）：
      * 它正是本段自己警告的那类假话 —— 注释里的数字，没有任何测试会为它变红。
      *
-     * <p>🔴 <b>下一个可用号 = V33</b>，且<b>只在本段说这一次</b>。
+     * <p>🔴 <b>下一个可用号 = V36</b>，且<b>只在本段说这一次</b>。
      * 本文件原先有 <b>4 份</b>「再加新规则从 Vxx 起」的副本（V21 与 V22 的规则头、上面幂等键那条、本段），
      * 每落地一条新规则就要同时改 4 处、漏一处就留下一句假话 —— 而这类假话<b>不会让任何测试变红</b>
      * （它是注释里的数字，{@code CommentLineRefBanTest} 管的是行号不是号数）。
@@ -5197,25 +5644,35 @@ public class WorkflowDslValidator {
      * @param declaredRisk    <b>声明</b>风险级；{@code exists=false} 时无意义
      * @param displayName     给人看的名字，只用于拼错误文案
      * @param resultArrayKeys <b>声明</b>的数组值键（全部分支的并集）；仅 {@code shapeKnown=true} 时有意义
+     * @param resultKeys      <b>声明</b>的顶层键（全部分支的并集，V35 的唯一依据）。
+     *                        🔴 空列表 = 「平台还没登记」而<b>不是</b>「它不回对象」，故 V35 见空即沉默；
+     *                        与 {@code resultArrayKeys} 的空列表语义<b>相反</b>（那边的空是「确实没有数组」，
+     *                        是 V26 敢断言的依据）。两者别搞混，理由见
+     *                        {@code AgentToolFunction#resultKeys()} 的 javadoc
      * @param shapeKnown      返回形状能不能静态声明（V26 的唯一依据）
      * @param failure         {@code resolved=false} 时的原因
      */
     private record ResolvedTool(boolean resolved, boolean exists, boolean enabled,
                                 RiskLevel declaredRisk, String displayName,
-                                List<String> resultArrayKeys, boolean shapeKnown, String failure) {
+                                List<String> resultArrayKeys, List<String> resultKeys,
+                                boolean shapeKnown, String failure) {
 
         static ResolvedTool failed(String failure) {
-            return new ResolvedTool(false, false, false, RiskLevel.HIGH, null, List.of(), false, failure);
+            return new ResolvedTool(false, false, false, RiskLevel.HIGH, null,
+                    List.of(), List.of(), false, failure);
         }
 
         static ResolvedTool missing() {
-            return new ResolvedTool(true, false, false, RiskLevel.HIGH, null, List.of(), false, null);
+            return new ResolvedTool(true, false, false, RiskLevel.HIGH, null,
+                    List.of(), List.of(), false, null);
         }
 
         static ResolvedTool found(boolean enabled, RiskLevel declaredRisk, String displayName,
-                                  List<String> resultArrayKeys, boolean shapeKnown) {
+                                  List<String> resultArrayKeys, List<String> resultKeys,
+                                  boolean shapeKnown) {
             return new ResolvedTool(true, true, enabled, declaredRisk, displayName,
-                    resultArrayKeys == null ? List.of() : resultArrayKeys, shapeKnown, null);
+                    resultArrayKeys == null ? List.of() : resultArrayKeys,
+                    resultKeys == null ? List.of() : resultKeys, shapeKnown, null);
         }
     }
 
@@ -5279,7 +5736,8 @@ public class WorkflowDslValidator {
                 RiskLevel declared = builtin.getDeclaredRisk() == null
                         ? RiskLevel.HIGH : builtin.getDeclaredRisk();
                 return ResolvedTool.found(builtin.isEnabled(), declared, builtin.getDisplayName(),
-                        builtin.getDeclaredResultArrayKeys(), builtin.isDeclaredResultShapeKnown());
+                        builtin.getDeclaredResultArrayKeys(), builtin.getDeclaredResultKeys(),
+                        builtin.isDeclaredResultShapeKnown());
             }
             AgentToolDefService.GatewayView view;
             try {
@@ -5294,7 +5752,8 @@ public class WorkflowDslValidator {
             // 🔴 形状一律按「不可知」：source=DATA_INTERFACE 的结果就是那个数据接口回的东西，
             //    平台无从静态声明。与 WorkflowDslPlannerPrompt#customTools 传 List.of(), false 是同一口径 ——
             //    两边不一致的后果是提示词说「查不出形状，先打印键名看一眼」而校验器按某个具体形状判必抛。
-            return ResolvedTool.found(view.enabled(), view.riskLevel(), toolId, List.of(), false);
+            return ResolvedTool.found(view.enabled(), view.riskLevel(), toolId,
+                    List.of(), List.of(), false);
         }
 
         /**

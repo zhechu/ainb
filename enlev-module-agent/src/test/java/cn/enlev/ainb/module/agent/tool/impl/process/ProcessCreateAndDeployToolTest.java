@@ -67,17 +67,28 @@ public class ProcessCreateAndDeployToolTest {
     }
 
     /**
-     * 主表那两列必须一起点名
+     * 主表那两列必须一起点名，且**带上类型**
      *
      * <p>🔴 修复前文案只提 {@code process_instance_id}，于是「带着一列去建表」的编排
      * 会在运行期部署时才被拒（{@code FormDesignApiImpl#resolveUnavailableReason} 的第 ⑦ 条
      * 对主表单还要 {@code process_status}）。两列都要写进模型看得见的地方。
+     *
+     * <p>🔴 B18（方案 §10.13）之后光点名还不够：第 6 轮实录里模型<b>自己</b>补了这两列，
+     * 名字全对、类型全错（{@code process_status STRING(32)}），建表/存草稿/发布一路绿灯，
+     * 直到挂审批流那一刻才被标「不可用」，而建表不可逆。所以类型与长度下限也要在这两份文案里。
+     *
+     * <p>⚠️ 断言的是**受控类型名**（{@code STRING} / {@code TINYINT}），不是 MySQL 词：
+     * 这两份文案是给 {@code datamodel_create} 的参数说明用的，那边收的就是受控名
+     * （原文案写的是 {@code varchar(64)}，与它自己要喂的那个工具不是一套词表 —— B17 记的正是
+     * 两份类型词表各自漂移的代价）。两列分开断言，是因为 paramsSchema 里两行之间隔着缩进换行。
      */
     @Test
     public void testBothProsesNameBothProcessColumns() {
         for (String prose : new String[]{description, tool.paramsSchema()}) {
-            assertTrue(prose.contains("process_instance_id varchar(64) 与 process_status 两列"),
-                    "两列必须一起点名，只提前一列会建出部署不了的表：" + prose);
+            assertTrue(prose.contains("process_instance_id（STRING，长度不小于 64）"),
+                    "第一列要连类型与长度下限一起说，否则建出部署不了的表：" + prose);
+            assertTrue(prose.contains("process_status（整数型：TINYINT/INT/LONG）"),
+                    "第二列要连合格类型一起说 —— 建成 STRING 不报错，只是永远挂不上流程：" + prose);
         }
         // 「只有主表单要 process_status」这层区分同样不许丢：
         // 丢了它，模型给节点表单也加一列，虽然不致命，但会污染建表清单

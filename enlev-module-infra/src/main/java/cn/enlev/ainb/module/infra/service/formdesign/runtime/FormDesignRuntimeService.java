@@ -78,10 +78,19 @@ public interface FormDesignRuntimeService {
      * 比不脱敏还糟（脱敏至少挡住了列表与导出）。这与 {@link #checkFieldUnique}
      * 里的防护是同一个思路。
      *
-     * <h3>⚠️ 当前的访问控制</h3>
+     * <h3>⚠️ 访问控制：两道门 + 两道字段级判据</h3>
      *
-     * 走的是表单自身的 {@code update} 权限：能改这条数据的人才能看明文。
-     * 独立权限点与审计日志尚未接入，一旦接入应当在此处补上。
+     * 权限门在 Controller（{@code FormDesignRuntimeController#getPlainField}）：
+     * 表单的 {@code update} <b>与</b> {@code view-plain} 两个动作都要有。
+     * 只有 update 的话，「能改这条数据」与「能看它的明文」被焊死成一件事，
+     * 而这两件事在真实组织里常常不是同一批人。
+     *
+     * 本方法内部还有两道字段级判据，与上面的权限门互相独立、缺一不可：
+     * 字段必须确实配了脱敏（否则本接口就是「任意行任意列 → 明文」的读取口），
+     * 且该字段对当前用户必须是 EDITABLE（否则被判 HIDDEN 的字段能从这里原样读出明文，
+     * 比不裁剪的 get 还多泄露一层）。
+     *
+     * 成功与被拒都会写审计（{@code FormDataAuditor}），且只记字段名不记值。
      *
      * @param code  表单编码
      * @param id    主键值

@@ -183,6 +183,35 @@ public class WidgetContractRegistry {
     }
 
     /**
+     * 一列有两个候选类型名时，挑<b>契约认得的那个</b>；都认得就挑驱动报的那个
+     *
+     * <p>为什么会有两个名字：读表结构走的是 JDBC 元数据，同一列因此有两种说法 ——
+     * 驱动报的类型名（{@code DatabaseMetaData} 的 {@code TYPE_NAME}，如 {@code JSON}、{@code ENUM}）
+     * 与 {@code java.sql.Types} 那个码对应的枚举名（如 {@code LONGVARCHAR}、{@code CHAR}）。
+     * 后者是一份<b>压扁过的</b>词表：MySQL 的 json 列与 text 列同为 {@code LONGVARCHAR}，
+     * 「这列是 json」这个事实只在驱动名里。
+     *
+     * <p>🔴 而这个事实丢了会炸在写库那一刻：{@code FormValueSerializer#resolveMode} 只在
+     * {@code JdbcTypeFamily.JSON} 时把多选存成 JSON 串，否则拼逗号串，
+     * 于是 {@code 微生物,重金属} 被写进 json 列 ——
+     * {@code Data truncation: Invalid JSON text: "Invalid value." at position 0}，
+     * 用户看到的是一句「服务器错误,请联系管理员!」。
+     * 实测于表单 880510、物理表 {@code biz_lab_sample} 的 {@code test_items} 列。
+     *
+     * <p>为什么不是无脑用驱动名：契约关键字表认不出的名字（{@code ENUM}、{@code GEOMETRY}）
+     * 解析出 null 族，下游一律按「未知 ⟹ 放宽」处理，反倒丢了枚举名本来给出的信息
+     * （enum 列的枚举名是 {@code CHAR}，归 STRING 族，超长值还能被 {@code ValueLengthGuard} 拦住）。
+     * 所以判据是「谁更具体就用谁」，而「具体」的唯一裁判就是本注册表持有的那张关键字表。
+     *
+     * @param driverTypeName 驱动报的类型名，可为 null
+     * @param jdbcEnumName   {@code java.sql.Types} 那侧的枚举名，可为 null
+     * @return 更该写进 {@code tableBinding.fieldMapping.jdbcType} 的那个
+     */
+    public String resolveColumnTypeName(String driverTypeName, String jdbcEnumName) {
+        return resolveJdbcTypeFamily(driverTypeName) != null ? driverTypeName : jdbcEnumName;
+    }
+
+    /**
      * 判断某个控件能否映射到某个 JDBC 类型的列
      *
      * @param type         控件类型

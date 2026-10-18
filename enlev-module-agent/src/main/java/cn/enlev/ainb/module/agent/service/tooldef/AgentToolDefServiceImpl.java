@@ -207,6 +207,26 @@ public class AgentToolDefServiceImpl implements AgentToolDefService {
             throw exception(AGENT_TOOL_DEF_INTERFACE_INVALID, toolKey,
                     "接口(" + bound.getCode() + ")含写操作，只读模式执行不了它；请把执行方式改为「全能力执行」");
         }
+        // 9) 🔴 反过来那一档：声明「只读」却选了「全能力执行」（可写）。第 8 条管的是
+        //    「执行方式与接口能力对不上」，本条管的是「风险声明与执行方式对不上」——两条缺一不可。
+        //
+        //    为什么必须在<b>登记</b>时就拦：READ_ONLY 是四道只读闸（AgentDefServiceImpl 发布闸、
+        //    AgentLoopGraphBuilder 编译期/运行期闸、AgentChatToolLoop 运行期闸）唯一的放行判据，
+        //    而这四道闸守护的都是<b>无人值守</b>的循环——聊天工具循环与 agent_loop 自主循环里
+        //    没有 Plan 确认兜着。一行 risk_level=READ_ONLY + mode=INVOKE 的记录，
+        //    就等于让模型可以在没有任何人点「确认」的情况下经 AI 改库。
+        //
+        //    ⚠️ B2 之前这个洞<b>够不着</b>：那四道闸只查内置注册表，自定义工具一律被「未登记」挡在外面。
+        //    B2 放开自定义工具之后它就真的通了，故必须与放开<b>同一批</b>堵上——
+        //    内置工具那边对应的防线是「闸只读 getDeclaredRisk() 声明值，agent_tool_override 压不动它」，
+        //    而自定义工具<b>没有覆盖表</b>，risk_level 那一列就是它的声明、搬不动它也就无从加固，
+        //    唯一能做的是不让「只读」这个声明与「可写」这个执行方式同时落库。
+        if (config.isInvoke() && RiskLevel.READ_ONLY.name().equals(StrUtil.trimToEmpty(reqVO.getRiskLevel()))) {
+            throw exception(AGENT_TOOL_DEF_INTERFACE_INVALID, toolKey,
+                    "风险等级声明为「只读」，执行方式却是「全能力执行」（可写），二者矛盾。"
+                            + "只读工具会被无人值守的 AI 循环（聊天工具循环 / agent_loop）自动执行、不经用户确认，"
+                            + "故请按接口的真实能力选风险等级，或把执行方式改为「只读执行」");
+        }
         return bound;
     }
 

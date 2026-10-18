@@ -85,6 +85,13 @@ public class DataModelStructureTool implements AgentToolFunction {
         return List.of("systemColumns", "businessColumns", "indexes");
     }
 
+    /** 见 {@link AgentToolFunction#resultKeys}：本工具顶层键（{@code 改表须知} 是真实的中文键名） */
+    @Override
+    public List<String> resultKeys() {
+        return List.of("tableName", "tableComment", "systemColumns", "businessColumns",
+                "indexes", "改表须知");
+    }
+
     @Override
     public String paramsSchema() {
         return "id（必填，数字）：数据模型编号，从 datamodel_list 的结果里取";

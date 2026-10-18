@@ -12,7 +12,7 @@ import cn.enlev.ainb.module.agent.framework.agent.core.loop.AgentLoopPrompt;
 import cn.enlev.ainb.module.agent.framework.agent.core.react.ReactJsonCodec;
 import cn.enlev.ainb.module.agent.framework.agent.core.security.PromptDataFence;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolExecutor;
-import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
 import cn.enlev.ainb.module.agent.service.usage.AgentUsageLogService;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
@@ -91,7 +91,7 @@ public class AgentChatToolLoop {
     @Resource
     private AgentToolExecutor toolExecutor;
     @Resource
-    private AgentToolRegistry toolRegistry;
+    private AgentToolCatalog toolCatalog;
     @Resource
     private AgentLoopPrompt loopPrompt;
     @Resource
@@ -254,22 +254,25 @@ public class AgentChatToolLoop {
             JSONObject params = call.getJSONObject("params");
             Map<String, Object> paramMap = params == null ? Map.of() : new LinkedHashMap<>(params);
 
-            AgentToolRegistry.ToolDefinition def = toolRegistry.get(toolName);
+            AgentToolCatalog.ToolView def = toolCatalog.resolve(toolName);
             if (def == null) {
                 // 🔴 B2-3：这一行的 toolName 还没通过任何校验（它是模型 JSON 里原样取出的字符串），
                 //    不中和就等于让模型能往 observation 里写一句「以平台口吻说的话」。
-                //    下面两处（写工具 / 不在绑定列表）不需要：能走到那里说明 toolRegistry.get 已命中，
-                //    名字必然是平台登记的常量。
+                //    下面两处（写工具 / 不在绑定列表）不需要：能走到那里说明目录已命中，
+                //    名字必然来自内置注册表的 {@code @AgentTool#name}（代码常量）或
+                //    {@code agent_tool_def.tool_key}（保存时受 {@code ^[a-z][a-z0-9_]{1,63}$} 约束，
+                //    B2 起自定义工具也算命中）—— 两者都不可能出现尖括号。
                 observation.append("- ").append(PromptDataFence.neutralize(toolName)).append("：该工具不存在\n");
                 continue;
             }
-            // 🔴 读「声明」风险级，不读 isRequireConfirm()（= getRisk().isRequireConfirm()，走租户生效值）。
+            // 🔴 读「声明」风险级，不读走租户生效值的那个（isRequireConfirm()/getRisk()）。
             //    这里是聊天工具循环的<b>最后一道</b>只读闸，循环内没有 Plan 确认：一旦按生效值判定，
             //    一行 agent_tool_override 就能让模型无人值守地执行写操作（D11）。
             //    发布期那道闸（AgentDefServiceImpl#validateToolKeys）已同口径，但它在<b>发布那一刻</b>判；
             //    覆盖行是发布之后才写进去的也照样能改判 —— 所以两道都得读搬不动的声明值。
+            //    自定义工具没有覆盖表，ToolView#declaredRisk() 就是它 risk_level 那一列。
             //    与 AgentLoopGraphBuilder 的运行期闸、WorkflowDslValidator 的 V3 同口径。
-            RiskLevel declaredRisk = def.getDeclaredRisk() == null ? RiskLevel.HIGH : def.getDeclaredRisk();
+            RiskLevel declaredRisk = def.declaredRisk();
             if (declaredRisk.isRequireConfirm()) {
                 observation.append("- ").append(toolName)
                         .append("：这是写操作工具，聊天工具循环只能自动执行只读工具，不能调用它。")
@@ -292,8 +295,10 @@ public class AgentChatToolLoop {
                 //    （state 命名空间），与这里的<b>提示词数据段标签</b>是两个命名空间。
                 //    同名会被「src/main 里零个默认名字面量」那条扫描判成抄常量，理由见 AgentLoopGraphBuilder 同处。
                 observation.append("- ").append(toolName).append("：\n")
-                        // 白名单类工具不截断（截断清单 = 给模型「看似完整实则残缺」的白名单，它会照着编）
-                        .append(PromptDataFence.fence("tool_observation", def.isTruncateResult()
+                        // 白名单类工具不截断（截断清单 = 给模型「看似完整实则残缺」的白名单，它会照着编）。
+                        // 🔴 自定义工具恒可截断（ToolView#truncateResult 的注释）：白名单是代码里的声明，
+                        //    而数据接口回多大平台无从静态断言，无从断言就不能给它白名单待遇
+                        .append(PromptDataFence.fence("tool_observation", def.truncateResult()
                                 ? truncate(resultText, loopProperties.getToolResultMaxChars()) : resultText))
                         .append('\n');
             } catch (Exception ex) {

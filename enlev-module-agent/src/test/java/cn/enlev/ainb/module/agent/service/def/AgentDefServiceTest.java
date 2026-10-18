@@ -6,21 +6,27 @@ import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
 import cn.enlev.ainb.module.agent.controller.admin.def.vo.AgentDefPageReqVO;
 import cn.enlev.ainb.module.agent.controller.admin.def.vo.AgentDefSaveReqVO;
 import cn.enlev.ainb.module.agent.dal.dataobject.def.AgentDefDO;
+import cn.enlev.ainb.module.agent.dal.dataobject.tooldef.AgentToolDefDO;
 import cn.enlev.ainb.module.agent.dal.mysql.def.AgentDefMapper;
 import cn.enlev.ainb.module.agent.enums.AgentDefStatusEnum;
+import cn.enlev.ainb.module.agent.enums.ToolSourceEnum;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
+import cn.enlev.ainb.module.agent.service.tooldef.AgentToolDefService;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.slf4j.LoggerFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -73,6 +79,29 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
     /** 增量12 / slice-3b：发布期校验 toolKeys 只读性时按名查工具定义 */
     @Mock
     private AgentToolRegistry toolRegistry;
+
+    /**
+     * 自定义工具目录（B2）。绝大多数用例不桩它 —— 未桩的 mock 返回 null，
+     * {@code AgentToolCatalog#customRows()} 据此当成「本租户没有自定义工具」，
+     * 于是既有那些 {@code when(toolRegistry.get(...))} 的桩<b>一行都不用改</b>。
+     */
+    @Mock
+    private AgentToolDefService toolDefService;
+
+    /**
+     * 🔴 注入的是<b>真实</b>目录（只把它的两个依赖换成 mock），不是 mock 掉的目录本身。
+     * 理由与 {@code AgentChatToolLoopTest#setUp} 同一条，且这里更硬：
+     * {@code ToolView} 是 record，Mockito 压根 mock 不了它，
+     * 真要 mock 目录就得给每处桩手搓一个十四字段的 record ——
+     * 那样测到的只是「我自己搓的那个 record 长什么样」，
+     * 而本类②③④三档（写工具 / 降险 / 未登记）要钉的是
+     * 「闸从<b>真实</b>解析结果里读的是声明值还是生效值」。
+     */
+    @BeforeEach
+    void setUpToolCatalog() {
+        ReflectionTestUtils.setField(defService, "toolCatalog",
+                new AgentToolCatalog(toolRegistry, toolDefService));
+    }
 
     private static AgentDefDO def(Long id, String code, Integer version, String status) {
         AgentDefDO d = new AgentDefDO();
@@ -673,10 +702,10 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
      * <p>这就是文档 §1.2 里那条红线的由来（D11）：校验路径必须读搬不动的 {@code getDeclaredRisk()}。
      *
      * <p><b>🔴 变异探针（照 §2-8 的规矩）</b>：把 {@code AgentDefServiceImpl#validateToolKeys} 里的
-     * {@code getDeclaredRisk()} 改回 {@code isRequireConfirm()}，本用例必须变红，
+     * {@code declaredRisk()} 改成 {@code requireConfirm()}（生效值），本用例必须变红，
      * 且红在 {@code assertThrows} 那一行（「本该拒绝却发布成功了」）。
-     * 改回去之后 {@code lenient()} 那两个桩会被真读到，故 STRICT_STUBS 不会再报未使用 ——
-     * 也就是说红的理由<b>只有</b>「没拦住」这一个，不会混进别的噪声。
+     * 生效值是 READ_ONLY、其描述是「只读」，所以下面那句「报错必须含『不可逆』」也会同时红 ——
+     * 红的理由只剩「闸读了生效值」这一个，不会混进别的噪声。
      */
     @Test
     void publishDefById_writeToolDowngradedByOverride_stillThrows() {
@@ -685,9 +714,9 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
         when(defMapper.selectById(100L)).thenReturn(draft);
         // 形状照 AgentLoopGraphBuilderTest#stubWriteDowngradedByOverride：
         // 生效值已被覆盖行压成「只读、不用确认」，声明值仍是不可逆。
-        // 🔴 这两个生效值桩必须 lenient：它们<b>刻意桩上、却断言其从未被读</b>，
-        //    而 STRICT_STUBS 会把「桩了没用」直接判成失败 —— 可「没用」正是本用例要证明的性质
         AgentToolRegistry.ToolDefinition downgraded = mock(AgentToolRegistry.ToolDefinition.class);
+        // 这两个生效值桩如今会被 AgentToolCatalog 的 ToolView 真读到（它两格都装），
+        // lenient() 只是兜底，判据仍只认下面那行声明值
         lenient().when(downgraded.isRequireConfirm()).thenReturn(false);
         lenient().when(downgraded.getRisk()).thenReturn(RiskLevel.READ_ONLY);
         when(downgraded.getDeclaredRisk()).thenReturn(RiskLevel.IRREVERSIBLE);
@@ -700,10 +729,13 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
                 "报错要说出<b>声明</b>风险级（不可逆），不能说「只读」—— 后者会让管理员以为覆盖行生效了，"
                         + "反而去查为什么没拦住。实际：" + ex.getMessage());
         verify(defMapper, never()).updateById(any(AgentDefDO.class));
-        // 🔴 只断言「拒了」还不够：碰巧拒（比如生效值恰好也要确认）与「因为读的是搬不动的声明值才拒」
-        //    是两回事，后者才是这条红线保证的性质。故显式断言生效值一次都没被读过
-        verify(downgraded, never()).getRisk();
-        verify(downgraded, never()).isRequireConfirm();
+        // 🔴 为什么这里不再断言 verify(downgraded, never()).getRisk()（B2 之前是有的）：
+        //    闸现在隔着 AgentToolCatalog 读工具，而 ToolView 是<b>视图对象</b>，同时供配置页的
+        //    「生效值快照」端点用，故它必然把 declared 与 effective 两格都读出来。红线因此从
+        //    「校验路径上禁止调用 getRisk()」变成「闸只读 ToolView#declaredRisk()」，mock 层面表达不出来了。
+        //    取而代之的钉法：上面那句「报错必须含『不可逆』」本身就是机械钉子 ——
+        //    只有声明值是 IRREVERSIBLE，生效值是 READ_ONLY；闸一旦改读生效值，
+        //    assertThrows 与这句会同时变红。另见 AgentToolCatalogTest 钉住 catalog 不把两格混成一格。
     }
 
     /**
@@ -728,8 +760,10 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
         defService.publishDefById(100L);
 
         verify(defMapper).updateById(any(AgentDefDO.class));
-        verify(upgraded, never()).getRisk();
-        verify(upgraded, never()).isRequireConfirm();
+        // 生效值 MEDIUM 是要确认的：闸一旦改读生效值，上面那句 updateById 就不会发生（本用例变红）。
+        // 与 writeToolDowngradedByOverride_stillThrows 合成双向闸，两个方向都钉住「只认声明值」。
+        // 原先这里还有 verify(upgraded, never()).getRisk()，B2 之后 catalog 的 ToolView 两格都装、
+        // 必然会读到，那条机械断言已经表达不了红线了，理由见那个用例里的同款注释。
     }
 
     @Test
@@ -912,6 +946,144 @@ class AgentDefServiceTest extends BaseMockitoUnitTest {
         } finally {
             releaseLogs(logs);
         }
+    }
+
+    // ==================== B2：自定义工具（agent_tool_def）也能绑到 Agent ====================
+
+    /**
+     * 🔴 这一节钉的是发布闸对<b>第二类工具</b>的处置。
+     *
+     * <p>B2 之前 {@code validateToolKeys} 只查 {@code AgentToolRegistry}，于是管理员在「工具管理」页
+     * 登记好一个数据接口工具、启用着、风险填的只读，绑到 Agent 上点发布 —— 报「工具(x)未登记」。
+     * 而运行期那两道真闸（{@code AgentSecurityGateway#checkTool}、{@code AgentToolExecutor#execute}）
+     * 早就是 registry-first + 自定义目录回落，也就是说<b>这个工具本来是能执行的</b>，
+     * 只是发布闸不认它。这类「明明能用却说不存在」的报错会把人引向完全错误的修法
+     * （去反复检查那个工具是不是没保存成功）。
+     *
+     * <p>但放宽准入必须连带守住三件事，否则就是把一个报错换成一个更贵的静默故障：
+     * <ol>
+     *   <li><b>写工具照样拒</b> —— 聊天工具循环无人工确认，「是自定义的」不构成放宽理由；</li>
+     *   <li><b>不可执行的来源照样拒</b> —— FORM/SCRIPT 是预留位，放过去就是「发布成功、每次调用都失败」；</li>
+     *   <li><b>停用的照样只警告不硬拒</b> —— 与内置工具同一个 D4-25 裁定，不能因为换了一类工具就变卦。</li>
+     * </ol>
+     */
+    private void stubCustomTool(String key, String source, String riskLevel, boolean enabled) {
+        AgentToolDefDO row = new AgentToolDefDO();
+        row.setToolKey(key);
+        row.setSource(source);
+        row.setRiskLevel(riskLevel);
+        row.setEnabled(enabled);
+        row.setDisplayName("销售日报");
+        // registry 查不到它（unstubbed → null），于是 catalog 必然回落到自定义目录 ——
+        // 这正是本组用例要走的那条路
+        when(toolDefService.getToolDefListIncludingDisabled()).thenReturn(List.of(row));
+    }
+
+    @Test
+    @DisplayName("🔴 B2 本体：自定义只读数据接口工具 ⟹ 发布通过（此前报「未登记」）")
+    void publishDefById_customReadOnlyTool_passes() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("sales_daily_report");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY", true);
+
+        assertEquals(100L, defService.publishDefById(100L));
+
+        verify(defMapper).updateById(any(AgentDefDO.class));
+    }
+
+    @Test
+    @DisplayName("自定义工具与内置只读工具混绑 ⟹ 一起过（两类工具在同一道闸里同口径）")
+    void publishDefById_builtinAndCustomMixed_passes() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("form_list,sales_daily_report");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubReadOnlyTool("form_list", true);
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY", true);
+
+        defService.publishDefById(100L);
+
+        verify(defMapper).updateById(any(AgentDefDO.class));
+    }
+
+    @Test
+    @DisplayName("🔴 自定义写工具 ⟹ 照样拒，且报错说出它自己那列 risk_level（它没有覆盖表）")
+    void publishDefById_customWriteTool_throws() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("sales_reset");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("sales_reset", ToolSourceEnum.DATA_INTERFACE.getSource(), "IRREVERSIBLE", true);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> defService.publishDefById(100L));
+        assertEquals(AGENT_DEF_TOOL_INVALID.getCode(), ex.getCode());
+        assertTrue(ex.getMessage().contains("不可逆"),
+                "报错要说出风险级的中文描述，管理员才知道该去改哪一列。实际：" + ex.getMessage());
+        assertTrue(ex.getMessage().contains("只读"),
+                "报错要说清准入判据是「只读」，否则看不出这是聊天工具循环的限制。实际：" + ex.getMessage());
+        verify(defMapper, never()).updateById(any(AgentDefDO.class));
+    }
+
+    @Test
+    @DisplayName("🔴 risk_level 漏填的自定义工具 ⟹ 按 HIGH 兜、拒发布（宁可多说风险）")
+    void publishDefById_customToolWithBlankRisk_throws() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("risk_missing");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("risk_missing", ToolSourceEnum.DATA_INTERFACE.getSource(), null, true);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> defService.publishDefById(100L));
+        assertEquals(AGENT_DEF_TOOL_INVALID.getCode(), ex.getCode());
+        assertTrue(ex.getMessage().contains("高风险"),
+                "缺失一律当 HIGH，与 RiskLevel.parseOrHigh 同方向。实际：" + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("🔴 source 是预留位（FORM）的自定义工具 ⟹ 拒发布，别留到运行期每次调用都失败")
+    void publishDefById_customNonExecutableSource_throws() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("form_writer");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("form_writer", ToolSourceEnum.FORM.getSource(), "READ_ONLY", true);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> defService.publishDefById(100L));
+        assertEquals(AGENT_DEF_TOOL_INVALID.getCode(), ex.getCode());
+        assertTrue(ex.getMessage().contains("FORM") && ex.getMessage().contains("不可执行"),
+                "要点名是哪个来源不可执行 —— 这一支只有绕过登记接口直接改库才走得到，"
+                        + "报错是唯一的线索。实际：" + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("停用的自定义工具 ⟹ 与内置同一个 D4-25 裁定：照样发布，并 WARN 点名")
+    void publishDefById_disabledCustomTool_publishesAndWarns() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("sales_daily_report");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY", false);
+
+        ListAppender<ILoggingEvent> logs = captureLogs();
+        try {
+            assertEquals(100L, defService.publishDefById(100L),
+                    "🔴 换成自定义工具就该硬拒的话，等于给 D4-25 开了个「按工具来源分叉」的口子");
+            List<String> warns = warnMessages(logs);
+            assertEquals(1, warns.size(), "应恰有一条 WARN，实际：" + warns);
+            assertTrue(warns.get(0).contains("sales_daily_report"), "要点名是哪个工具：" + warns.get(0));
+            assertTrue(warns.get(0).contains("工具管理"), "要给出路：" + warns.get(0));
+        } finally {
+            releaseLogs(logs);
+        }
+    }
+
+    @Test
+    @DisplayName("两类都查不到的键 ⟹ 报错点名两个来源（此前只说「未登记」，把人引向错误的修法）")
+    void publishDefById_unknownTool_messageNamesBothSources() {
+        AgentDefDO draft = def(100L, "order_assistant", 1, AgentDefStatusEnum.DRAFT.getStatus());
+        draft.setToolKeys("ghost_tool");
+        when(defMapper.selectById(100L)).thenReturn(draft);
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY", true);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> defService.publishDefById(100L));
+        assertTrue(ex.getMessage().contains("内置工具注册表") && ex.getMessage().contains("工具管理"),
+                "两处都查过了就都要说出来，管理员才知道该往哪儿看。实际：" + ex.getMessage());
     }
 
     // ==================== 需求10：系统内置行（默认平台助手）====================

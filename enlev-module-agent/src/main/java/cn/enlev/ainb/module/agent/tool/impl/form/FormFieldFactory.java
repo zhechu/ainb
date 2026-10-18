@@ -510,13 +510,51 @@ public class FormFieldFactory {
      *
      * <p>缺了它的后果不是报错，而是「界面上能填、提交也提示成功、值根本没落库」——
      * 「配了但不生效」里最难被发现的一种，用户往往过很久才察觉。
+     *
+     * @param declaredJdbcType 模型声明的列类型，仅在物理列读不到时才用得上，见 {@link #resolveJdbcType}
+     * @param schema           物理表事实，见 {@link #loadPhysicalSchema}
      */
-    public JSONObject toFieldMapping(String mainTable, String column, String jdbcType) {
+    public JSONObject toFieldMapping(String mainTable, String column, String declaredJdbcType,
+                                     PhysicalSchema schema) {
         JSONObject mapping = new JSONObject();
         mapping.set("table", mainTable);
         mapping.set("column", column);
-        mapping.set("jdbcType", jdbcType);
+        mapping.set("jdbcType", resolveJdbcType(declaredJdbcType, column, schema));
         return mapping;
+    }
+
+    /**
+     * 落库映射里那个 {@code jdbcType} 该写什么：<b>物理列的真实类型</b>，不是模型声明的那个
+     *
+     * <p>🔴 这一格写错的表现是一句「服务器错误,请联系管理员!」，而根因藏在三层之外：
+     * {@code FormValueSerializer#resolveMode} 靠它决定多选这类 delimited 控件是拼逗号串还是存 JSON 串
+     * （列类型族是 {@code JSON} 时升级为 JSON 串）。模型把一个 json 列声明成 {@code VARCHAR} 之后，
+     * 序列化拼出 {@code 微生物,重金属} 往 json 列里写，MySQL 报
+     * {@code Data truncation: Invalid JSON text: "Invalid value." at position 0}。
+     * 实测于表单 880510、物理表 {@code biz_lab_sample} 的 {@code test_items} 列。
+     *
+     * <p>模型为什么会写错：它<b>看不到</b>物理列。建表是上一步 {@code datamodel_create} 干的，
+     * 列类型由那边按受控词表定；而 {@code jdbcType} 是让模型对同一件事<b>再猜一次</b> ——
+     * 两次独立的猜测不可能永远一致。人工设计器那侧不猜：
+     * {@code FormDesignController#getTableColumns} 把物理列的类型直接给前端，前端原样回填。
+     * 本方法就是把 AI 这一侧接到同一个事实上。
+     *
+     * <p>读不到物理列时退回声明值：那说明表还没登记进数据模型，此时 binding 里的类型本来也无从核对，
+     * 而「按声明值落库」正是改造前的行为 —— 不能因为读不到就把建表单整条路径卡死。
+     *
+     * @param declared 模型声明的类型名
+     * @param column   物理列名
+     */
+    public String resolveJdbcType(String declared, String column, PhysicalSchema schema) {
+        if (schema == null || StrUtil.isBlank(column)) {
+            return declared;
+        }
+        DataModelStructureRespDTO.ColumnDTO col = schema.columns().get(column.toLowerCase(Locale.ROOT));
+        if (col == null || StrUtil.isBlank(col.getColumnType())) {
+            return declared;
+        }
+        String mysqlType = schema.mysqlTypes().get(col.getColumnType().toUpperCase(Locale.ROOT));
+        return StrUtil.blankToDefault(mysqlType, declared);
     }
 
     /**
@@ -548,35 +586,98 @@ public class FormFieldFactory {
     }
 
     /**
-     * 读物理表结构，返回「列名(小写) → 是否可空」映射，用来对齐 required 与 NOT NULL
+     * 读物理表事实：列结构 + 受控列类型 → MySQL 类型名的词表
      *
-     * <p>fail-soft：表未登记进数据模型、或读结构抛错时返回空 Map，
-     * 让 required 退回调用方给的值 —— 绝不因这步查询失败而中断建/改表单。
+     * <p>fail-soft：表未登记进数据模型、或任一接口抛错时返回 {@link PhysicalSchema#EMPTY}，
+     * 让 required 与 jdbcType 都退回调用方给的值 —— 绝不因这步查询失败而中断建/改表单。
      */
-    public Map<String, Boolean> loadColumnNullability(String mainTable) {
-        Map<String, Boolean> result = new LinkedHashMap<>();
+    public PhysicalSchema loadPhysicalSchema(String mainTable) {
+        Map<String, DataModelStructureRespDTO.ColumnDTO> columns = new LinkedHashMap<>();
         if (StrUtil.isBlank(mainTable)) {
-            return result;
+            return PhysicalSchema.EMPTY;
         }
         try {
             DataModelApi.DataModelSimpleRespDTO model = dataModelApi.getDataModelList().stream()
                     .filter(item -> mainTable.equalsIgnoreCase(item.getTableName()))
                     .findFirst().orElse(null);
             if (model == null) {
-                return result;
+                return PhysicalSchema.EMPTY;
             }
             DataModelStructureRespDTO structure = dataModelApi.getStructure(model.getId());
             if (structure == null || structure.getColumns() == null) {
-                return result;
+                return PhysicalSchema.EMPTY;
             }
             for (DataModelStructureRespDTO.ColumnDTO col : structure.getColumns()) {
-                result.put(col.getColumnName().toLowerCase(Locale.ROOT), col.getNullable());
+                if (col != null && StrUtil.isNotBlank(col.getColumnName())) {
+                    columns.put(col.getColumnName().toLowerCase(Locale.ROOT), col);
+                }
             }
         } catch (Exception ex) {
-            log.warn("[loadColumnNullability][读取表({}) 结构失败，required 将沿用调用方给的值：{}]",
+            log.warn("[loadPhysicalSchema][读取表({}) 结构失败，required 与 jdbcType 将沿用调用方给的值：{}]",
                     mainTable, ex.getMessage());
+            return PhysicalSchema.EMPTY;
         }
-        return result;
+        return new PhysicalSchema(columns, loadMysqlTypes(mainTable));
+    }
+
+    /**
+     * 受控列类型(大写) → MySQL 类型名(大写)
+     *
+     * <p>🔴 词表<b>不在本类里抄一份</b>，而是读 {@link DataModelApi#getColumnTypeList()}：
+     * {@code DataModelStructureRespDTO.ColumnDTO#columnType} 的注释已经点明
+     * 「权威出口是 {@code getColumnTypeList()}，别拿注释当判据」，而 {@code DataModelApi#getTableConstraints}
+     * 的注释更进一步写了理由 ——「校验器若自己抄一份，就会和这边的实现<b>各自漂移</b>」。
+     * 抄一份的表现是「加了列类型之后，AI 建的表单又开始写错 jdbcType」，且没有任何测试会变红。
+     */
+    private Map<String, String> loadMysqlTypes(String mainTable) {
+        try {
+            Map<String, String> result = new LinkedHashMap<>();
+            for (DataModelApi.ColumnTypeRespDTO type : dataModelApi.getColumnTypeList()) {
+                if (type != null && StrUtil.isNotBlank(type.getType())
+                        && StrUtil.isNotBlank(type.getMysqlType())) {
+                    result.put(type.getType().toUpperCase(Locale.ROOT),
+                            type.getMysqlType().toUpperCase(Locale.ROOT));
+                }
+            }
+            return result;
+        } catch (Exception ex) {
+            // 词表读不到只影响 jdbcType 归真（退回声明值），列结构与 required 对齐照常
+            log.warn("[loadMysqlTypes][读取列类型词表失败，表({}) 的 jdbcType 将沿用模型给的值：{}]",
+                    mainTable, ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    /**
+     * 一次读齐的物理表事实
+     *
+     * <p>两样东西放在一起，是因为它们必须<b>同一时刻</b>的口径：列结构说的是这张表现在长什么样，
+     * 词表说的是那些受控类型名各自对应哪个 MySQL 类型。分开读要打两次接口，
+     * 而 {@code resolveJdbcType} 要用前者查到的 {@code columnType} 去后者里换名字 ——
+     * 两份数据来自不同时刻时，换出来的名字可能对不上刚建好的列。
+     *
+     * @param columns    列名(小写) → 列结构。空表 = 读不到（表未登记 / 接口故障），
+     *                   此时 {@link #resolveJdbcType} 与 {@link FormFieldFactory#isColumnNotNull}
+     *                   都退回调用方给的值
+     * @param mysqlTypes 受控列类型(大写) → MySQL 类型名(大写)
+     */
+    public record PhysicalSchema(Map<String, DataModelStructureRespDTO.ColumnDTO> columns,
+                                 Map<String, String> mysqlTypes) {
+
+        public static final PhysicalSchema EMPTY = new PhysicalSchema(Map.of(), Map.of());
+
+        /**
+         * 列名(小写) → 是否可空，喂给 {@link FormFieldFactory#resolveRequired}
+         *
+         * <p>调用方<b>只调一次</b>再把结果传下去：{@code toRule} 是逐字段调的，
+         * 每次都重建这张表就是 O(n²) 的白做功。
+         */
+        public Map<String, Boolean> nullability() {
+            Map<String, Boolean> result = new LinkedHashMap<>(columns.size());
+            columns.forEach((column, col) -> result.put(column, col.getNullable()));
+            return result;
+        }
+
     }
 
     /**

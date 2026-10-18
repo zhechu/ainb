@@ -209,10 +209,12 @@ public class FormSaveDraftTool implements AgentToolFunction {
         List<JSONObject> columns = new ArrayList<>();
         List<JSONObject> searchItems = new ArrayList<>();
         JSONObject fieldMapping = new JSONObject();
-        // 物理表的「列 → 是否可空」映射，用来把表单的 required 和列的 NOT NULL 对齐。
-        // fail-soft：读不到结构（表还没建 / 未登记）就退回模型给的 required，绝不因为
+        // 物理表事实：既用来把表单的 required 和列的 NOT NULL 对齐，也用来把 binding 里的
+        // jdbcType 归真成物理列的真实类型（见 FormFieldFactory#resolveJdbcType）。
+        // fail-soft：读不到结构（表还没建 / 未登记）就退回模型给的值，绝不因为
         // 这步查询失败而让整条建表单流程崩掉
-        Map<String, Boolean> nullability = fieldFactory.loadColumnNullability(mainTable);
+        FormFieldFactory.PhysicalSchema schema = fieldFactory.loadPhysicalSchema(mainTable);
+        Map<String, Boolean> nullability = schema.nullability();
 
         int seq = 1;
         for (JSONObject field : fields) {
@@ -239,7 +241,7 @@ public class FormSaveDraftTool implements AgentToolFunction {
                         field.getStr("dictType"), field.getStr("operator")));
             }
 
-            fieldMapping.set(fieldName, fieldFactory.toFieldMapping(mainTable, column, jdbcType));
+            fieldMapping.set(fieldName, fieldFactory.toFieldMapping(mainTable, column, jdbcType, schema));
             seq++;
         }
 
@@ -274,8 +276,8 @@ public class FormSaveDraftTool implements AgentToolFunction {
     /**
      * 主表存在性硬校验：数据库里没有这张表就不许保存表单
      *
-     * <p>🔴 为什么是硬校验而不是像 {@link FormFieldFactory#loadColumnNullability} 那样 fail-soft：
-     * 那步读不到结构只是 required 对齐退化成模型给的值，表单本身还能用；
+     * <p>🔴 为什么是硬校验而不是像 {@link FormFieldFactory#loadPhysicalSchema} 那样 fail-soft：
+     * 那步读不到结构只是 required 与 jdbcType 退化成模型给的值，表单本身还能用；
      * 而主表不存在时表单<b>照样保存成功</b>，用户发布后点列表才撞 SQL 异常 ——
      * 正是 AGENTS.md 点名的「配置保存成功但不生效且无提示」这类缺陷。
      *
@@ -372,6 +374,17 @@ public class FormSaveDraftTool implements AgentToolFunction {
     }
 
     /**
+     * 见 {@link AgentToolFunction#resultKeys}：本工具顶层键
+     *
+     * <p>{@code id} 就是下游 {@code form_inspect} / {@code form_publish_bundle} 要的那个表单编号 ——
+     * 扁平在顶层，写作 {@code {{$.某outputVar.id}}}。
+     */
+    @Override
+    public List<String> resultKeys() {
+        return List.of("id", "code", "name", "fieldCount", "warnings", "message");
+    }
+
+    /**
      * 🔴 {@code validateRules} 那一段的键名清单是<b>渲染出来的</b>，不是写在这里的字面量
      *
      * <p>出处是 {@link FormSchemaValidator#validateRulesCatalog()}，它读 infra 的
@@ -405,7 +418,9 @@ public class FormSaveDraftTool implements AgentToolFunction {
                     并在最终话术里如实说清哪一格需要人工去「表单设计」里配
                   title     必填，中文标签
                   column    可选，物理列名，不传默认与 field 相同
-                  jdbcType  必填，如 VARCHAR / BIGINT / DECIMAL / TIMESTAMP / INTEGER
+                  jdbcType  必填，如 VARCHAR / BIGINT / DECIMAL / TIMESTAMP / INTEGER。
+                    平台会拿物理列的真实类型覆盖它（读不到列结构时才用你给的这个值），
+                    所以填错不会让表单存不下值；但仍按你的判断填，别写明显不相干的类型
                   required  可选，布尔，是否必填；物理列是 NOT NULL 时会自动置为必填
                   searchable 可选，布尔，是否在列表查询区显示为查询条件。
                     用户提到要按某字段查询 / 筛选 / 统计时，给该字段传 true

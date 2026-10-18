@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.Set;
 
@@ -83,6 +84,9 @@ public class ResourceServiceImplCollapseTest extends BaseDbUnitTest {
     private ResourceMapper resourceMapper;
     @Resource
     private MenuMapper menuMapper;
+    /** 只为把 ResourceServiceImpl 装进上下文（它的写方法要驱逐资源链缓存），本类不验驱逐 */
+    @MockitoBean
+    private GrantDecisionService grantDecisionService;
 
     // ============================= migrateFromMenu =============================
 

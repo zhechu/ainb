@@ -485,7 +485,10 @@ public class FormUpdateTool implements AgentToolFunction {
         }
 
         String mainTable = resolveMainTable(target);
-        Map<String, Boolean> nullability = fieldFactory.loadColumnNullability(mainTable);
+        // 物理表事实：既用来把 required 和列的 NOT NULL 对齐，也用来把 binding 里的 jdbcType
+        // 归真成物理列的真实类型（见 FormFieldFactory#resolveJdbcType）
+        FormFieldFactory.PhysicalSchema schema = fieldFactory.loadPhysicalSchema(mainTable);
+        Map<String, Boolean> nullability = schema.nullability();
 
         // ── 现有控件：保序读出 ──
         // slot 是 JSONObject（读得懂的）或原始 String（读不懂的）。
@@ -537,7 +540,7 @@ public class FormUpdateTool implements AgentToolFunction {
                     fieldFactory.toColumn(field, rule.getStr("title"), rule.getStr("type")));
             mappingToAdd.put(field, fieldFactory.toFieldMapping(mainTable,
                     StrUtil.blankToDefault(descriptor.getStr("column"), field),
-                    descriptor.getStr("jdbcType")));
+                    descriptor.getStr("jdbcType"), schema));
             if (descriptor.getBool("searchable", false)) {
                 searchToAdd.put(field, fieldFactory.buildSearchItem(field, rule.getStr("title"),
                         rule.getStr("type"), descriptor.getStr("dictType"), descriptor.getStr("operator")));
@@ -606,7 +609,7 @@ public class FormUpdateTool implements AgentToolFunction {
                 columnsToAdd.put(field,
                         fieldFactory.toColumn(field, rule.getStr("title"), rule.getStr("type")));
                 mappingToAdd.put(field,
-                        fieldFactory.toFieldMapping(mainTable, column, in.getStr("jdbcType")));
+                        fieldFactory.toFieldMapping(mainTable, column, in.getStr("jdbcType"), schema));
                 // 新字段沿用新建时的语义：没标 searchable 就是不进查询区
                 if (in.getBool("searchable", false)) {
                     searchToAdd.put(field, fieldFactory.buildSearchItem(field, rule.getStr("title"),
@@ -674,7 +677,7 @@ public class FormUpdateTool implements AgentToolFunction {
         deriveListConf(target, searchToAdd, searchAdded, searchRemoved, columnsToAdd,
                 titleChanged, removed, explicitListConf, notes);
         deriveFieldMapping(target, mappingToAdd, mappingToPatch, removed,
-                mainTable, explicitBinding, notes);
+                mainTable, explicitBinding, schema, notes);
 
         return new PatchOutcome(added, updated, removed, searchAdded, searchRemoved, repaired, notes);
     }
@@ -883,7 +886,8 @@ public class FormUpdateTool implements AgentToolFunction {
      */
     private void deriveFieldMapping(FormDesignSaveReqDTO target, Map<String, JSONObject> mappingToAdd,
                                     Map<String, JSONObject> mappingToPatch, List<String> removed,
-                                    String mainTable, boolean explicitBinding, List<String> notes) {
+                                    String mainTable, boolean explicitBinding,
+                                    FormFieldFactory.PhysicalSchema schema, List<String> notes) {
         if (mappingToAdd.isEmpty() && mappingToPatch.isEmpty() && removed.isEmpty()) {
             return;
         }
@@ -912,8 +916,13 @@ public class FormUpdateTool implements AgentToolFunction {
             if (StrUtil.isNotBlank(in.getStr("column"))) {
                 current.set("column", in.getStr("column"));
             }
-            if (StrUtil.isNotBlank(in.getStr("jdbcType"))) {
-                current.set("jdbcType", in.getStr("jdbcType"));
+            // 🔴 与新增那一路同一个口径：写进 binding 的必须是【物理列】的类型，不是模型声明的。
+            //    模型声明错了不报错，炸在运行期写库那一刻，见 FormFieldFactory#resolveJdbcType。
+            //    读不到物理列时 resolveJdbcType 原样返回声明值，故仍按老规矩「非空才覆盖」
+            String resolved = fieldFactory.resolveJdbcType(in.getStr("jdbcType"),
+                    StrUtil.blankToDefault(in.getStr("column"), current.getStr("column")), schema);
+            if (StrUtil.isNotBlank(resolved)) {
+                current.set("jdbcType", resolved);
             }
             current.set("table", StrUtil.blankToDefault(current.getStr("table"), mainTable));
             mapping.set(field, current);

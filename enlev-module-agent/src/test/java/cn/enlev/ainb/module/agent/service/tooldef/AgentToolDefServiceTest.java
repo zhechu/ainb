@@ -234,6 +234,48 @@ public class AgentToolDefServiceTest extends BaseMockitoUnitTest {
         assertTrue(ex.getMessage().contains("含写操作"), ex.getMessage());
     }
 
+    /**
+     * 🔴 B2 连带补上的那一档：声明「只读」却选了「全能力执行」（INVOKE）→ 拒。
+     *
+     * <p>为什么非补不可：{@code READ_ONLY} 是四道<b>无人值守</b>只读闸（发布期
+     * {@code AgentDefServiceImpl#validateToolKeys}、聊天工具循环、agent_loop 编译期与运行期）
+     * 唯一的准入判据 —— 判据是「声明风险级不要求确认」，不看别的。而 INVOKE 模式意味着
+     * 这个工具走 {@code invokeData}，<b>能写</b>。两者凑在一行，就等于登记出一个
+     * 「会被 AI 循环自动执行、不经用户确认」的写工具。
+     *
+     * <p>B2 之前这个洞走不到：那四道闸一律拒自定义工具，所以「只读」声明再怎么填也进不了循环。
+     * 放宽准入的同时不补这一档，就是把一个响亮的报错换成一次静默的越权写入。
+     *
+     * <p>内置工具的等价防线是「闸读 {@code getDeclaredRisk()}，覆盖行动不了它」；
+     * 自定义工具<b>没有覆盖表</b>（{@code AgentToolRegistry#sanitize} 会丢掉指向未注册工具的覆盖行），
+     * {@code risk_level} 那一列就是它的声明、也就无从「声明与能力分离」—— 唯一能做的
+     * 是在登记入口拒绝这对自相矛盾的组合。
+     *
+     * <p>🔴 刻意用<b>只读</b>接口（{@code READONLY_CODE}）而不是写型接口来触发：
+     * 判据是「声明与执行方式这对组合」，不是「接口当前是否含写操作」。
+     * 接口定义日后能改（把它改成写型不会回头改这一行的 risk_level），
+     * 而执行方式选 INVOKE 的那一刻，这个工具就已经<b>有能力</b>写了。
+     *
+     * <p><b>反空转对照</b>：把判据写成「一律拒绝 READ_ONLY」会让 {@code testCreateSuccess} 变红，
+     * 写成「一律拒绝 INVOKE」会让 {@code testCreateInvokeWithPermission} 变红 —— 两条都已在下面那节，
+     * 故这里不必再补一条近乎重复的放行用例。
+     */
+    @Test
+    @DisplayName("🔴 声明 READ_ONLY 却选 INVOKE（可写）→ 拒：只读是四道无人值守闸唯一的准入判据")
+    void testCreateReadOnlyRiskWithInvokeMode() {
+        AgentToolDefSaveReqVO req = validReq(); // READONLY_CODE，riskLevel 已是 READ_ONLY
+        req.setConfig("{\"code\":\"" + READONLY_CODE + "\",\"mode\":\"INVOKE\"}");
+        // 补上 invoke 权限，好让第 7 步先过 —— 本用例要钉的是第 9 步，不能被前一步的报错顶掉
+        req.setPermissions("agent:assistant:use," + INVOKE_PERMISSION);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.createToolDef(req));
+        assertTrue(ex.getMessage().contains("只读") && ex.getMessage().contains("全能力执行"),
+                "报错要把矛盾的两头都点出来，否则管理员不知道该改哪一头。实际：" + ex.getMessage());
+        assertTrue(ex.getMessage().contains("无人值守"),
+                "报错要说清后果为什么严重（会被 AI 循环自动执行）。实际：" + ex.getMessage());
+        verify(toolDefMapper, never()).insert(any(AgentToolDefDO.class));
+    }
+
     // ==================== create：成功 ====================
 
     @Test

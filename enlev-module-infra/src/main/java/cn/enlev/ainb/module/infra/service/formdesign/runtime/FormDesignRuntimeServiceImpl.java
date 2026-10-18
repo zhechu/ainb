@@ -44,6 +44,7 @@ import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.SideTableBin
 import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.SubTableBinding;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.binding.TableBinding;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.sql.FormDesignSqlBuilder;
+import cn.enlev.ainb.module.infra.framework.formdesign.core.sql.MultiValueShape;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.sql.SubTableDiffEngine;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.sql.SubTableRowMapper;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.validation.FormValidationGuard;
@@ -1602,6 +1603,59 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         return relation;
     }
 
+    /**
+     * 给【用户从查询区发来的】条件打上落库形态标记
+     *
+     * <p>多选类控件不是一个标量：JSON 列存 {@code ["a","b"]}，varchar 列存 {@code a,b}。
+     * 不打标记的话 {@code SqlBuilderSupport} 只能按标量拼 {@code col = ?} / {@code col IN (?,?)}，
+     * 那是拿整串与单项比 —— 多选字段作查询条件永远查不出数据，而且<b>不报错</b>。
+     *
+     * <p>形态从 {@link FormValueSerializer#parseStoredFields} 取，与写入侧、读回侧同源。
+     * 三处必须同源，否则「存进去的形态」与「查询时假定的形态」就会分叉。
+     *
+     * <p>🔴 <b>只在 page 与 exportExcel 里调</b>。服务内部另有三处构造 EQ 条件
+     * （业务主键校验、唯一性校验、导入判重），它们传的是<b>已 serialize 的整串</b>，
+     * 语义就是「逐字相等」—— 打上标记会把判据松成「交集非空」，
+     * 于是两条勾了部分相同选项的记录被判成不重复，静默放过脏数据。
+     * 那三处直接 new 出条件、不经过本方法，{@code storedShape} 天然是 null。
+     *
+     * <p>就地修改入参而不是返回新列表：{@code QueryCondition} 是本次请求独有的可变 DTO，
+     * 而 buildCount 与 buildPage 要拿到<b>同一份</b>打过标记的条件 ——
+     * 两边一旦分叉，表现是 total 与列表页对不上（分页器说 12 条、页面只显示 3 条）。
+     */
+    private void tagStoredShapes(FormDesignDO design, TableBinding binding,
+                                 List<FormDesignSqlBuilder.QueryCondition> conditions) {
+        if (CollUtil.isEmpty(conditions)) {
+            return;
+        }
+        Map<String, MultiValueShape> shapes = new HashMap<>();
+        String separator = valueSerializer.separator();
+        for (FormValueSerializer.StoredField stored :
+                valueSerializer.parseStoredFields(design.getFormFields(), binding)) {
+            // 只管主表字段：子表明细不参与列表查询条件（它们在另一张表里，
+            // 主表的 WHERE 上根本没有对应的列）
+            if (stored.getSubField() != null) {
+                continue;
+            }
+            // FIRST_URL 是文件控件的落库形态，它落库后就是个标量 URL，
+            // 按标量查是对的 —— 不打标记
+            switch (stored.getMode()) {
+                case JSON -> shapes.put(stored.getField(), MultiValueShape.ofJson());
+                case DELIMITED -> shapes.put(stored.getField(), MultiValueShape.ofDelimited(separator));
+                default -> {
+                }
+            }
+        }
+        if (shapes.isEmpty()) {
+            return;
+        }
+        for (FormDesignSqlBuilder.QueryCondition condition : conditions) {
+            if (condition != null) {
+                condition.setStoredShape(shapes.get(condition.getField()));
+            }
+        }
+    }
+
     @Override
     public PageResult<Map<String, Object>> page(String code,
                                                 List<FormDesignSqlBuilder.QueryCondition> conditions,
@@ -1610,6 +1664,7 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         FormDesignDO design = loadPublishedDesign(code);
         TableBinding binding = parseBinding(design);
         Long dataSourceId = resolveDataSourceId(design);
+        tagStoredShapes(design, binding, conditions);
 
         // 限制页大小，防止前端传超大值拖垮数据库
         int limitedPageSize = Math.min(pageSize, MAX_PAGE_SIZE);
@@ -1919,6 +1974,10 @@ public class FormDesignRuntimeServiceImpl implements FormDesignRuntimeService {
         FormDesignDO design = loadPublishedDesign(code);
         TableBinding binding = parseBinding(design);
         Long dataSourceId = resolveDataSourceId(design);
+        // 与 page 同一份标记逻辑：导出走的是同一个 buildPage，
+        // 不打标记的话「列表上筛出来的 3 行」与「导出的 0 行」会同时成立 ——
+        // 用户在界面上看得见数据，导出来却是空表，而两边都不报错
+        tagStoredShapes(design, binding, conditions);
 
         // 1. 解析 listConf
         //

@@ -59,7 +59,7 @@ public class DataModelParamResolver {
             model（必填，对象）：建表定义，结构为
               tableName    必填，字符串，须以 biz_ 开头的全小写 snake_case
               tableComment 必填，字符串，用中文说明这张表存什么，不能与表名相同
-              modelName    可选，字符串，模型显示名
+              modelName    可选，字符串，模型显示名；不传时平台取 tableComment 兜底
               columns      必填，数组，每项：
                 columnName    必填，全小写 snake_case
                 columnComment 必填，中文说明
@@ -72,7 +72,11 @@ public class DataModelParamResolver {
                 indexType   只能是精确大写的 UNIQUE 或 NORMAL
                 columnNames 字段名数组
             不要传 id、dataSourceConfigId、systemColumnProfile，也不要传任何系统列
-            （id/creator/create_time/updater/update_time/deleted/tenant_id）""";
+            （id/creator/create_time/updater/update_time/deleted/tenant_id）
+            🔴 这张表之后要挂审批流（用户提到审批/流程/报送）时，建表就带上这两列 ——
+               名字与类型都是平台定死的，写错不报错，只会让这张表单永远挂不上流程：
+                 process_instance_id  STRING，length 不小于 64（流程实例编号）
+                 process_status       TINYINT（流程状态码，整数型；INT/LONG 也收，STRING 不收）""";
 
     /**
      * 改表参数说明，写进 prompt 用
@@ -99,7 +103,13 @@ public class DataModelParamResolver {
                （空表也不例外：表是空的只说明数据没丢，不说明结构没丢）
             🔴 也不要传 version / schemaFingerprint：这两个是并发与结构漂移的判据，
                由工具自己从 datamodel_structure 取回后带上，自己填等于自己给自己发通行证。
-            ⚠️ 不支持改表名、改主键、改索引 —— 这几项要重建表。""";
+            ⚠️ 不支持改表名、改主键、改索引 —— 这几项要重建表。
+            🔴 给既有表补流程回写列（这张表要挂审批流）时，两列的名字与类型都是平台定死的，
+               写错不报错，只会让这张表单永远挂不上流程：
+                 process_instance_id  STRING，length 不小于 64（流程实例编号）
+                 process_status       TINYINT（流程状态码，整数型；INT/LONG 也收，STRING 不收）
+               这两列已经存在但类型不对时，用 modifyColumns 把类型改过来 ——
+               界面上那个「快速添加」只按列名判存在，不会替你改类型。""";
 
     @Resource
     private DataModelApi dataModelApi;

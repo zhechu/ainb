@@ -61,6 +61,10 @@ public class DatasetResourceServiceImplTest extends BaseDbUnitTest {
     @MockitoBean
     private RuleDataPermissionRule ruleDataPermissionRule;
 
+    /** 表单发布走 ResourceServiceImpl 的写方法，那里要驱逐资源链缓存；本类只关心资源与授权行本身 */
+    @MockitoBean
+    private GrantDecisionService grantDecisionService;
+
     // ============================= 数据集资源本体 =============================
 
     @Test

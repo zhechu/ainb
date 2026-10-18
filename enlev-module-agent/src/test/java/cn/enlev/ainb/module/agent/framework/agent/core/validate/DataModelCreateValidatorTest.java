@@ -46,6 +46,13 @@ public class DataModelCreateValidatorTest extends BaseMockitoUnitTest {
         constraints.setStringDefaultLength(255);
         constraints.setSystemColumnNames(List.of("id", "creator", "create_time", "updater",
                 "update_time", "version", "deleted", "tenant_id"));
+        // 🔴 流程回写列那一份约束，抄的是 infra 的 {@code DataModelApiImpl#getTableConstraints()}：
+        //    两列的名字、合格的受控类型、最小长度。抄漏了不会红（受影响的那条用例会以
+        //    「本条沉默」的形式绿着），所以下面专门有一条钉住「名单读不到时整条沉默」，
+        //    把沉默本身变成被断言的行为，而不是一个碰巧的绿。
+        constraints.setFlowColumns(List.of(
+                flowColumn("process_instance_id", List.of("STRING"), 64),
+                flowColumn("process_status", List.of("TINYINT", "INT", "LONG"), null)));
         lenient().when(dataModelApi.getTableConstraints()).thenReturn(constraints);
 
         List<DataModelApi.ColumnTypeRespDTO> types = new ArrayList<>();
@@ -71,6 +78,15 @@ public class DataModelCreateValidatorTest extends BaseMockitoUnitTest {
             column.setLength(64);
         }
         return column;
+    }
+
+    private static DataModelApi.FlowColumnConstraint flowColumn(String name, List<String> allowedTypes,
+                                                                Integer minLength) {
+        DataModelApi.FlowColumnConstraint constraint = new DataModelApi.FlowColumnConstraint();
+        constraint.setColumnName(name);
+        constraint.setAllowedTypes(allowedTypes);
+        constraint.setMinLength(minLength);
+        return constraint;
     }
 
     /** 一个完全合规的建表定义 */
@@ -506,6 +522,126 @@ public class DataModelCreateValidatorTest extends BaseMockitoUnitTest {
         //    守卫即使误判也照样绿，对照半边就恒真了（同本仓「恒真的断言挡不住缺陷」那类疤）
         assertTrue(result.getErrors().stream().noneMatch(e -> e.contains("不能建索引")),
                 "列不存在却被判成「不可建键」，两条错会让模型无从下手：" + result.getErrors());
+    }
+
+    // ==================== 流程回写列（B18） ====================
+
+    /**
+     * 🔴 复现的是实录第 6 轮那次真事故，不是假想形状
+     *
+     * 用户说「这张表后面要挂审批流并按样品类型分流」，模型建表时自己补了两列，
+     * {@code process_instance_id} 给对了（STRING 64），{@code process_status} 给成了 STRING(32)。
+     * 建表、存草稿、发布、列表录入查询<b>全都成功</b>；到要挂审批流那一刻，
+     * BPM 的在线表单下拉把这张表单标成「不可用：process_status 列类型为 VARCHAR，需改为整数型」，
+     * 而数据模型页那个唯一的补齐入口只按列名判存在，报一句「相关字段已存在，无需重复添加」。
+     * 建表不可逆 —— 用户除了手写 ALTER 没有出路。
+     */
+    @Test
+    @DisplayName("🔴 process_status 建成字符串：拦下，并把该写成什么说全（实录第 6 轮的真事故）")
+    public void testProcessStatusAsStringRejected() {
+        DataModelSaveReqDTO dto = validModel();
+        dto.getColumns().add(column("process_instance_id", "STRING"));
+        DataModelSaveReqDTO.ColumnDTO status = column("process_status", "STRING");
+        status.setLength(32);
+        dto.getColumns().add(status);
+
+        AgentValidateResult result = validator.validate(dto);
+
+        assertFalse(result.isPassed(), "STRING 的流程状态列必须被拦下");
+        String error = result.getErrors().stream()
+                .filter(e -> e.contains("process_status"))
+                .findFirst().orElseThrow(() -> new AssertionError(
+                        "要指名是哪一列，实际：" + result.getErrors()));
+        // 🔴 断言的是「模型照着改一轮就能对」这件事，而不是文案措辞：
+        //    合格的三个受控类型都要出现在同一条里（一次说完），
+        //    且要说清后果是「挂不上审批流」而不是「类型不合法」——
+        //    后者会让模型以为换个长度就行
+        assertTrue(error.contains("TINYINT") && error.contains("INT") && error.contains("LONG"),
+                "要把合格的类型一次列全，实际：" + error);
+        assertTrue(error.contains("审批流"), "要说清后果，实际：" + error);
+        // 同一次校验里，另一列（process_instance_id STRING 64）不该被牵连
+        assertTrue(result.getErrors().stream().noneMatch(e -> e.contains("process_instance_id")),
+                "合格的那一列不该被点名，实际：" + result.getErrors());
+    }
+
+    @Test
+    @DisplayName("process_status 用 TINYINT / INT / LONG 都要放行 —— 三个都是整数族")
+    public void testProcessStatusIntegerTypesAccepted() {
+        for (String type : List.of("TINYINT", "INT", "LONG")) {
+            DataModelSaveReqDTO dto = validModel();
+            dto.getColumns().add(column("process_status", type));
+            assertTrue(validator.validate(dto).isPassed(),
+                    type + " 是合格的流程状态列类型，实际：" + validator.validate(dto).getErrors());
+        }
+    }
+
+    @Test
+    @DisplayName("process_instance_id 长度不够：拦下并说出下限（后端会静默放行，短了就是截断）")
+    public void testProcessInstanceIdTooShort() {
+        DataModelSaveReqDTO dto = validModel();
+        DataModelSaveReqDTO.ColumnDTO instanceId = column("process_instance_id", "STRING");
+        instanceId.setLength(32);
+        dto.getColumns().add(instanceId);
+
+        AgentValidateResult result = validator.validate(dto);
+
+        assertFalse(result.isPassed());
+        assertTrue(result.getErrors().stream()
+                        .anyMatch(e -> e.contains("process_instance_id") && e.contains("64")),
+                "要给出下限 64，实际：" + result.getErrors());
+    }
+
+    /**
+     * ⚠️ 与「STRING 不写长度」那一档刻意区分开：不写长度时后端静默补 255（≥64），
+     * 是合法的，本条不该开口 —— 那条静默改写归 {@code validateSilentRewrites} 说。
+     */
+    @Test
+    @DisplayName("process_instance_id 不写长度：放行（后端补 255，比下限大）")
+    public void testProcessInstanceIdWithoutLengthPasses() {
+        DataModelSaveReqDTO dto = validModel();
+        DataModelSaveReqDTO.ColumnDTO instanceId = column("process_instance_id", "STRING");
+        instanceId.setLength(null);
+        dto.getColumns().add(instanceId);
+
+        assertTrue(validator.validate(dto).isPassed(),
+                "实际：" + validator.validate(dto).getErrors());
+    }
+
+    /**
+     * 🔴 这一条钉的是「沉默」本身
+     *
+     * 约束名单读不到时整条不报 —— 判据缺了一半还去报 error，报出来的是「类型不合格」
+     * 却给不出「该改成什么」，模型改不动，白烧一轮。但「沉默」如果不被断言，
+     * 它就只是一个碰巧的绿：名单哪天没接上，上面那几条会一起变绿，没人会发现。
+     */
+    @Test
+    @DisplayName("🔴 约束名单读不到时整条沉默（把 fail-soft 钉成被断言的行为）")
+    public void testSilentWhenFlowConstraintsMissing() {
+        DataModelApi.TableConstraintsRespDTO constraints = dataModelApi.getTableConstraints();
+        constraints.setFlowColumns(null);
+        DataModelSaveReqDTO dto = validModel();
+        DataModelSaveReqDTO.ColumnDTO status = column("process_status", "STRING");
+        status.setLength(32);
+        dto.getColumns().add(status);
+
+        assertTrue(validator.validate(dto).isPassed(),
+                "名单读不到就不该报，实际：" + validator.validate(dto).getErrors());
+    }
+
+    /**
+     * ⚠️ 业务表有自己的 {@code status} 是常态（{@code process_status} 与它解耦正是为了同表共存，
+     * 见 {@code FormDesignApiImpl#COLUMN_PROCESS_STATUS} 的注释）。
+     * 把 {@code status} 也一起判的话，每张带状态字段的表都建不出来。
+     */
+    @Test
+    @DisplayName("普通业务列 status / process_status_text 不受这条约束")
+    public void testOnlyReservedNamesJudged() {
+        DataModelSaveReqDTO dto = validModel();
+        dto.getColumns().add(column("status", "STRING"));
+        dto.getColumns().add(column("process_status_text", "STRING"));
+
+        assertTrue(validator.validate(dto).isPassed(),
+                "实际：" + validator.validate(dto).getErrors());
     }
 
     // ==================== 反馈文本 ====================

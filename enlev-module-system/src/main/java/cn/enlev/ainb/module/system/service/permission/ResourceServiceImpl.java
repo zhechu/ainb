@@ -62,9 +62,14 @@ public class ResourceServiceImpl implements ResourceService {
      */
     @Resource
     private CollapsedResourceLocator collapsedLocator;
+    /**
+     * 只为在资源树变化时清它那份进程内祖先链缓存，见 {@link #evictChainCache()}
+     */
+    @Resource
+    private GrantDecisionService grantDecisionService;
 
     /**
-     * 🔴 资源的写操作必须同时驱逐这三个缓存，本类 5 个写方法（create / update /
+     * 🔴 资源的写操作必须同时驱逐这四个缓存，本类 5 个写方法（create / update /
      * delete / delete-list / syncFromMenu）一个都不能少
      *
      * <ul>
@@ -75,11 +80,19 @@ public class ResourceServiceImpl implements ResourceService {
      *       授权行引用的是资源，资源的 permission 串一改、或资源一删，
      *       缓存里那份旧串就成了<b>幽灵权限</b>：界面上资源已经没了，
      *       判定侧在 TTL 内照旧放行，且不报任何错</li>
+     *   <li>{@code GrantDecisionService#resourceChainCache}：权限串 → 资源祖先链，
+     *       <b>进程内、无 TTL</b>，只靠 {@link #evictChainCache()} 手工清。前三个有 30s
+     *       TTL 兜底、漏驱最多脏半分钟；这个漏驱就是<b>永久</b>脏 —— 实测过：BPM 部署钩子
+     *       在 registerProcess 建资源之前若有人按新 key 查过一次（空链入缓存），
+     *       该流程 afterwards 对所有人「谁都发不了」，重启后端才恢复</li>
      * </ul>
      *
      * 只驱逐第一个的表现是「改完权限串要等半分钟才生效」—— 正好卡在
      * 人工验证「改完立刻刷新看效果」的时间窗之外，极易被误判成「没改成功」。
      */
+    private void evictChainCache() {
+        grantDecisionService.evictResourceChainCache();
+    }
     @Override
     @Caching(evict = {
             @CacheEvict(cacheNames = RedisKeyConstants.PERMISSION_MENU_ID_LIST, allEntries = true),
@@ -90,6 +103,7 @@ public class ResourceServiceImpl implements ResourceService {
         // 计算物化路径
         fillPathAndDepth(resource);
         resourceMapper.insert(resource);
+        evictChainCache();
         return resource.getId();
     }
 
@@ -114,6 +128,7 @@ public class ResourceServiceImpl implements ResourceService {
             cascadeUpdatePath(existing.getPath(), resource.getPath());
         }
         resourceMapper.updateById(resource);
+        evictChainCache();
     }
 
     @Override
@@ -128,6 +143,7 @@ public class ResourceServiceImpl implements ResourceService {
             throw exception(RESOURCE_HAS_CHILDREN, children);
         }
         resourceMapper.deleteById(id);
+        evictChainCache();
     }
 
     @Override
@@ -158,6 +174,7 @@ public class ResourceServiceImpl implements ResourceService {
             throw exception(RESOURCE_HAS_CHILDREN, orphans);
         }
         resourceMapper.deleteByIds(ids);
+        evictChainCache();
     }
 
     @Override
@@ -276,6 +293,15 @@ public class ResourceServiceImpl implements ResourceService {
             @CacheEvict(cacheNames = RedisKeyConstants.GRANT_USER_MENU_IDS + "#30s", allEntries = true)
     })
     public void syncFromMenu(Long menuId) {
+        try {
+            doSyncFromMenu(menuId);
+        } finally {
+            // 本方法有 6 个出口、5 处直接写库，逐出口补驱逐必然漏；统一在 finally 里清
+            evictChainCache();
+        }
+    }
+
+    private void doSyncFromMenu(Long menuId) {
         if (menuId == null) {
             return;
         }

@@ -152,6 +152,20 @@ public class DataModelCreateTool implements AgentToolFunction {
         return List.of("warnings");
     }
 
+    /**
+     * 见 {@link AgentToolFunction#resultKeys}：两个返回分支（真建 / 幂等跳过）顶层键的并集
+     *
+     * <p>🔴 结果<b>扁平</b>，{@code id} 就在顶层，没有 {@code model} 这一层 ——
+     * 而入参恰恰是嵌在 {@code args.model} 里的。这一进一出的形状差正是规划器最容易赌错的地方
+     * （实测 execution 217 写了 {@code {{$.create_out.model.id}}}，运行期解析成空串后
+     * 下游 {@code datamodel_structure} 抛「id 必须是数字，收到的是：」）。
+     * 登记出来，提示词才印得出正确的取值路径。
+     */
+    @Override
+    public List<String> resultKeys() {
+        return List.of("id", "tableName", "columnCount", "message", "skipped", "warnings");
+    }
+
     @Override
     public String paramsSchema() {
         return DataModelParamResolver.CREATE_PARAMS_SCHEMA;

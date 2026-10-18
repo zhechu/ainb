@@ -3,6 +3,8 @@ package cn.enlev.ainb.module.system.framework.permission.core.rule;
 import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.security.core.util.SecurityFrameworkUtils;
 import cn.enlev.ainb.module.system.dal.dataobject.user.AdminUserDO;
+import cn.enlev.ainb.module.system.framework.permission.core.subject.SubjectKey;
+import cn.enlev.ainb.module.system.framework.permission.core.subject.SubjectTypeEnum;
 import cn.enlev.ainb.module.system.service.dept.DeptService;
 import cn.enlev.ainb.module.system.service.user.AdminUserService;
 import jakarta.annotation.Resource;
@@ -26,6 +28,11 @@ import java.util.stream.Collectors;
  *
  * processInstanceId / taskId 在 requestContext 里传入（由流程鉴权层注入），不在这里负责。
  *
+ * ## requestContext 还兼作入参通道
+ *
+ * {@link #CONTEXT_SUBJECT_KEYS} 走同一个 Map 传进来，但它是给本类自己用的入参，
+ * 不是变量，{@link #provide} 会在返回前把它摘掉。
+ *
  * @author 走进新时代
  */
 @Component
@@ -35,6 +42,16 @@ public class BuiltInVariableProvider implements RuleVariableProvider {
     private AdminUserService adminUserService;
     @Resource
     private DeptService deptService;
+
+    /**
+     * {@code requestContext} 里传「调用方已经算好的主体闭包」用的 key，值是
+     * {@code Collection<SubjectKey>}
+     *
+     * <p>它是<b>入参</b>而不是变量：不进 {@link #VARIABLE_METADATA}，规则里也不能用
+     * {@code :__subjectKeys} 引用它，所以 {@link #provide} 末尾会把它从返回值里摘掉。
+     * 双下划线前缀就是为了跟 12 个正式变量在形状上区分开
+     */
+    public static final String CONTEXT_SUBJECT_KEYS = "__subjectKeys";
 
     /**
      * 变量元数据：name（引用名，条件树里以 {@code :name} 引用）、label（中文名）、
@@ -94,11 +111,29 @@ public class BuiltInVariableProvider implements RuleVariableProvider {
         }
         vars.put("currentDeptAndChildren", deptAndChildren);
 
-        // currentRoleIds：当前用户的角色 id 集合（从 LoginUser.info 里取）
-        Long loginUserId = SecurityFrameworkUtils.getLoginUserId();
-        Set<Long> roleIds = Set.of();
-        // 角色 id 集合通过 SubjectClosureService 的缓存比较权威，但这里为了不引入循环依赖，
-        // 先从 SecurityFrameworkUtils 提供的 LoginUser 取（S2a 里已经有完整闭包，后续可以替换）
+        // currentRoleIds：当前用户【有效】的角色 id 集合
+        //
+        // 🔴 取自主体闭包，不是直接查 sys_user_role，两个理由：
+        //   ① 闭包里的 ROLE 主体已经滤掉停用角色（SubjectClosureServiceImpl#addRoleSeeds
+        //      只对 status=ENABLE 的角色下种子）。而 getUserRoleIdListByUserIdFromCache
+        //      返回的是原始关联、不做这层过滤 —— 用它的话，一个被停用的角色仍然会出现在
+        //      :currentRoleIds 里，与「禁用的角色不该再给任何权限」这条既有口径直接冲突
+        //   ② 匹配授权用的就是这份闭包。变量若来自别处，就会出现
+        //      「授权是按 A 角色命中的，规则里的 :currentRoleIds 却没有 A」
+        //
+        // ⚠️ 这里【不】自己去调 SubjectClosureService：闭包在 DataRowFilterResolver#resolve
+        //    里已经算过一次，而它内部要取 @Cacheable 在 Redis 上的【全量】主体祖先图。
+        //    resolve 是每条带行级权限的查询都要走的热路径，重算一遍等于把开销翻倍，
+        //    所以由调用方通过 requestContext 把算好的那份交进来
+        Set<Long> roleIds = new LinkedHashSet<>();
+        Object subjectKeys = requestContext == null ? null : requestContext.get(CONTEXT_SUBJECT_KEYS);
+        if (subjectKeys instanceof Collection<?> keys) {
+            for (Object key : keys) {
+                if (key instanceof SubjectKey subject && subject.type() == SubjectTypeEnum.ROLE) {
+                    roleIds.add(subject.refId());
+                }
+            }
+        }
         vars.put("currentRoleIds", roleIds);
 
         vars.put("currentPostIds", postIds);
@@ -121,6 +156,9 @@ public class BuiltInVariableProvider implements RuleVariableProvider {
         // ====== 请求上下文（流程等） ======
         if (requestContext != null) {
             vars.putAll(requestContext); // processInstanceId / taskId 等由调用方注入
+            // 入参不能漏成变量：漏出去就是一个不在 VARIABLE_METADATA 里、
+            // 编辑器选不到、也没人知道存在的第 13 个变量（见 CONTEXT_SUBJECT_KEYS）
+            vars.remove(CONTEXT_SUBJECT_KEYS);
         }
 
         return vars;

@@ -207,6 +207,20 @@ public class FormPublishBundleTool implements AgentToolFunction {
         return List.of("permissionMenuIds", "assignedRoleIds");
     }
 
+    /**
+     * 见 {@link AgentToolFunction#resultKeys}：两个返回分支顶层键的并集
+     *
+     * <p>🔴 「已绑过菜单」那条分支在 {@code menuCreated=false} + {@code message} 之后就 return 了，
+     * 所以 {@code mainMenuId} / {@code permissionMenuIds} / {@code assignedRoleIds} 三个键
+     * <b>只在新建菜单那条分支才存在</b>。规划期不知道会走哪条，故按并集登记；
+     * 下游要引用它们就得先判 {@code menuCreated}。
+     */
+    @Override
+    public List<String> resultKeys() {
+        return List.of("formId", "version", "menuCreated", "message",
+                "mainMenuId", "permissionMenuIds", "assignedRoleIds");
+    }
+
     @Override
     public String paramsSchema() {
         return """

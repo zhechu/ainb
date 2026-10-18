@@ -13,9 +13,11 @@ import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentExecutionCon
 import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentSecurityGateway;
 import cn.enlev.ainb.module.agent.framework.agent.core.loop.AgentLoopGraphBuilder;
 import cn.enlev.ainb.module.agent.framework.agent.core.loop.AgentLoopPrompt;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolExecutor;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
+import cn.enlev.ainb.module.agent.service.tooldef.AgentToolDefService;
 import cn.enlev.ainb.module.agent.service.workflow.AgentWorkflowDefService;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
@@ -100,7 +102,12 @@ class DslToStateGraphCompilerAgentLoopTest {
         AgentLoopGraphBuilder loopBuilder = new AgentLoopGraphBuilder();
         ReflectionTestUtils.setField(loopBuilder, "aiModelApi", mock(AiModelApi.class));
         ReflectionTestUtils.setField(loopBuilder, "toolExecutor", mock(AgentToolExecutor.class));
-        ReflectionTestUtils.setField(loopBuilder, "toolRegistry", toolRegistry);
+        // B2 之后 builder 认工具走 AgentToolCatalog（内置注册表 ∪ 当前租户自定义工具目录）。
+        // 塞真 catalog、底下垫 mock：toolRegistry 的桩（下面 stubReadOnly/stubWrite）一个字都不用改；
+        // toolDefService 不桩 —— mock 返回 null，customRows() 按「本租户没有自定义工具」处理，
+        // 于是本类关于 agent_loop 编译期闸的断言与 B2 之前完全等价。
+        ReflectionTestUtils.setField(loopBuilder, "toolCatalog",
+                new AgentToolCatalog(toolRegistry, mock(AgentToolDefService.class)));
         ReflectionTestUtils.setField(loopBuilder, "loopPrompt", loopPrompt);
         ReflectionTestUtils.setField(loopBuilder, "loopProperties", new AgentLoopProperties());
         ReflectionTestUtils.setField(loopBuilder, "traceRecorder", mock(NodeTraceRecorder.class));

@@ -411,11 +411,29 @@ public class FormDesignController {
         FormDesignDbColumnRespVO vo = new FormDesignDbColumnRespVO();
         vo.setColumnName(field.getName());
         vo.setColumnComment(field.getComment());
-        vo.setJdbcType(field.getMetaInfo() != null ? field.getMetaInfo().getJdbcType().name() : null);
+        vo.setJdbcType(resolveColumnJdbcTypeName(field));
         vo.setJavaType(field.getColumnType() != null ? field.getColumnType().getType() : null);
         vo.setPrimaryKey(field.isKeyFlag());
         vo.setNullable(field.getMetaInfo() != null && field.getMetaInfo().isNullable());
         return vo;
+    }
+
+    /**
+     * 一列的类型名，给前端原样回填进 {@code tableBinding.fieldMapping.jdbcType}
+     *
+     * <p>🔴 两个候选名里挑契约认得的那个，理由与后果都写在
+     * {@link WidgetContractRegistry#resolveColumnTypeName}：一句话是 MySQL 的 json 列
+     * 在 {@code JdbcType} 枚举里叫 {@code LONGVARCHAR}，与 text 列同名，
+     * 「这列是 json」只有驱动报的类型名知道 —— 而下游要靠它决定多选存 JSON 串还是拼逗号串。
+     */
+    private String resolveColumnJdbcTypeName(TableField field) {
+        if (field.getMetaInfo() == null) {
+            return null;
+        }
+        return widgetContractRegistry.resolveColumnTypeName(
+                field.getMetaInfo().getTypeName(),
+                field.getMetaInfo().getJdbcType() != null
+                        ? field.getMetaInfo().getJdbcType().name() : null);
     }
 
 }

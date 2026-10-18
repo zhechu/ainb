@@ -295,6 +295,50 @@ public interface DataModelApi {
          * 后续动态 CRUD 的租户拼接行为异常 —— 典型的静默失效。
          */
         private List<String> systemColumnNames;
+
+        /**
+         * 流程回写列的类型要求（名字被平台保留的那两列）
+         *
+         * <h3>为什么这两列的<b>类型</b>也要交出去，而不只是列名</h3>
+         * 它们是「建表时看着完全合法、之后才发现废了」的那一类：列名对、类型错，
+         * DDL 照建、表单照发，一路绿灯，直到有人要把这张表挂上审批流 ——
+         * 那一刻 {@code FormDesignApiImpl#resolveUnavailableReason} 的第 6/7 条才开口
+         * （「process_status 列类型为 VARCHAR，需改为整数型」），而唯一的补齐入口
+         * （数据模型页的「快速添加 → 流程字段」）只按<b>列名</b>判存在，
+         * 报一句「相关字段已存在，无需重复添加」就收手。用户被留在死路上：
+         * 界面上没有任何一处能把它改对，除了手写 ALTER。
+         *
+         * <p>所以判据放在<b>建表参数</b>这一侧：agent 的生成后校验器读到这两列就照这里判，
+         * 干跑把它折成阻断信号，规划期就报，模型自己改得对。
+         */
+        private List<FlowColumnConstraint> flowColumns;
+    }
+
+    /**
+     * 一条流程回写列的类型要求
+     *
+     * <p>🔴 {@code allowedTypes} 里放的是<b>受控类型名</b>（{@code DataModelColumnTypeEnum#getType}），
+     * 不是 MySQL 类型、也不是 JDBC 枚举名 —— 调用方（agent 的建表校验器）手里的
+     * {@code columnType} 就是这一套，换成别的口径它就得再抄一份映射表，
+     * 而 B17 记的正是「两份类型词表各自漂移」的代价。
+     */
+    @lombok.Data
+    class FlowColumnConstraint {
+
+        /**
+         * 列名，如 {@code process_status}
+         */
+        private String columnName;
+
+        /**
+         * 这一列合格的受控类型名；空 = 任何类型都收（本方法不会给出这种约束）
+         */
+        private List<String> allowedTypes;
+
+        /**
+         * STRING 时的最小长度；null = 不限长度
+         */
+        private Integer minLength;
     }
 
 }

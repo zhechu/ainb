@@ -14,10 +14,15 @@ import org.junit.jupiter.api.Test;
 import cn.enlev.ainb.module.system.framework.permission.config.PermissionConfiguration;
 import cn.enlev.ainb.module.system.framework.permission.core.scan.CollapsedResourceLocator;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * {@link ResourceServiceImpl} 的单元测试类
@@ -35,6 +40,11 @@ public class ResourceServiceImplTest extends BaseDbUnitTest {
     private ResourceMapper resourceMapper;
     @Resource
     private MenuMapper menuMapper;
+    /**
+     * 只用来验「五个写方法都驱逐了资源链缓存」这一件事，不参与判定逻辑
+     */
+    @MockitoBean
+    private GrantDecisionService grantDecisionService;
 
     // ============================= 物化路径 =============================
 
@@ -300,6 +310,55 @@ public class ResourceServiceImplTest extends BaseDbUnitTest {
         assertEquals(101L, resource.getMenuId());
         assertEquals("DENY", resource.getDefaultEffect());
         assertTrue(resource.getPath().contains("system:user:query"));
+    }
+
+    // ============================= 资源链缓存驱逐 =============================
+
+    /**
+     * {@code GrantDecisionService#resourceChainCache} 是进程内 {@code ConcurrentHashMap}、<b>没有 TTL</b>，
+     * 而本类的这五个写方法是资源树唯一的变化入口 —— 漏掉任意一个，新配的授权就要等重启才生效。
+     *
+     * <p>实测过的后果（不是假想）：流程发布时 {@code registerProcess} 建资源<b>之前</b>，判定侧已经
+     * 查过一次这个 permission，空链被缓存住；随后资源行与 START 授权都写对了、库里查也对，
+     * 发起流程列表却永远看不见这个流程，重启才恢复。
+     */
+    @Test
+    public void testEvictChainCache_五个写方法都驱逐() {
+        ResourceDO parent = build("bpm:process:doc_sample_approval", ResourceTypeEnum.PROCESS, ResourceDO.ID_ROOT);
+        resourceService.createResource(parent);
+        verify(grantDecisionService).evictResourceChainCache();
+
+        clearInvocations(grantDecisionService);
+        parent.setName("样品检测审批");
+        resourceService.updateResource(parent);
+        verify(grantDecisionService).evictResourceChainCache();
+
+        clearInvocations(grantDecisionService);
+        ResourceDO child = build("bpm:node:doc_sample_approval:StartUserNode", ResourceTypeEnum.PROCESS, parent.getId());
+        resourceService.createResource(child);
+        clearInvocations(grantDecisionService);
+        resourceService.deleteResource(child.getId());
+        verify(grantDecisionService).evictResourceChainCache();
+
+        clearInvocations(grantDecisionService);
+        resourceService.deleteResourceList(List.of(parent.getId()));
+        verify(grantDecisionService).evictResourceChainCache();
+
+        // syncFromMenu 有 6 个出口、5 处直接写库，所以驱逐挂在 finally 上：
+        // 连「菜单查不到」这条什么都没改的早退路也要清 —— 上一轮可能已经把空链缓存住了
+        insertMenu(101L, "查询用户", "system:user:query", MenuTypeEnum.BUTTON.getType(), CommonStatusEnum.ENABLE.getStatus());
+        clearInvocations(grantDecisionService);
+        resourceService.syncFromMenu(101L);
+        verify(grantDecisionService, atLeastOnce()).evictResourceChainCache();
+
+        clearInvocations(grantDecisionService);
+        resourceService.syncFromMenu(999L);
+        verify(grantDecisionService, atLeastOnce()).evictResourceChainCache();
+
+        // 反过来：真没动库的就别清。空列表是纯 no-op，清一次等于让全站的资源链白重建一遍
+        clearInvocations(grantDecisionService);
+        resourceService.deleteResourceList(List.of());
+        verify(grantDecisionService, never()).evictResourceChainCache();
     }
 
     // ============================= 工具方法 =============================

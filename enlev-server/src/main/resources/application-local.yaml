@@ -237,7 +237,10 @@ enlev:
   captcha:
     enable: false # 本地环境，暂时关闭图片验证码，方便登录等接口的测试；
   security:
-    mock-enable: true
+    # 🔴 本地也关。开着等于「Authorization: test1 即超管」，任何打到 48080 的请求都能冒充任意用户，
+    #    而本地服务常被局域网内其他机器访问。真要模拟登录请改 mockSecret 为不可猜的值再临时打开。
+    #    已确认无测试与工具链依赖它：测试里没有 mock-enable 命中，xpy-blog/tools 全走真实登录取 token。
+    mock-enable: false
   pay:
     order-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/order # 支付渠道的【支付】回调地址
     refund-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/refund # 支付渠道的【退款】回调地址

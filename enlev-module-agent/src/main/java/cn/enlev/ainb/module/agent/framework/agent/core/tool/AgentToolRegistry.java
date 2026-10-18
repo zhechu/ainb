@@ -164,6 +164,21 @@ public class AgentToolRegistry {
         @Getter
         private final boolean declaredResultShapeKnown;
         /**
+         * 结果对象<b>顶层</b>的键（全部返回分支的并集），见 {@link AgentToolFunction#resultKeys()}。
+         *
+         * <p>用途与 {@link #declaredResultArrayKeys} 不同：那个给 script 节点的 pickRows 用，
+         * 这个给<b>下游节点的 {@code {{$.变量.子键}}} 占位符</b>用 —— 校验器 V35 拿它判
+         * 「这个子键压根不存在」，规划提示词拿它把正确的取值路径印给模型看。
+         *
+         * <p>🔴 <b>空列表 = 未登记，不是「不回对象」</b>（与 {@code declaredResultArrayKeys} 刻意不同，
+         * 理由见 {@link AgentToolFunction#resultKeys()}）。所以消费方必须把未登记者单独归一栏、
+         * 且 V35 对未登记者一律沉默 —— 误报会把能跑的流程拦在体检外，比漏报坏得多。
+         *
+         * <p>同样<b>不参与覆盖</b>：它是 {@code execute} 里的代码事实，不是策略旋钮。
+         */
+        @Getter
+        private final List<String> declaredResultKeys;
+        /**
          * 结果回灌时是否可被截断。白名单类工具为 false，理由见 {@link AgentTool#truncateResult()}。
          * 🔴 不参与覆盖：截断与否是结果体积问题，不是安全旋钮。
          */
@@ -196,6 +211,7 @@ public class AgentToolRegistry {
             // function 为 null 的手工注册定义（测试用）按「形状不可知」处理：
             // 拿不到实现就没有任何依据断言它不回数组，而断错的后果见 declaredResultShapeKnown 的注释
             this.declaredResultShapeKnown = function != null && function.resultShapeKnown();
+            this.declaredResultKeys = function == null ? List.of() : function.resultKeys();
             this.truncateResult = annotation.truncateResult();
             this.type = type;
             this.function = function;

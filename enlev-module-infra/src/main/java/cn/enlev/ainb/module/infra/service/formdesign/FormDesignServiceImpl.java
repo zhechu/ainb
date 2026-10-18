@@ -624,7 +624,7 @@ public class FormDesignServiceImpl implements FormDesignService {
         config.setSort(reqVO.getMenuSort() != null ? reqVO.getMenuSort() : formDesign.getSort());
         config.setIcon(DEFAULT_MENU_ICON);
 
-        // 七个按钮权限：查询/创建/更新/删除/导出/导入/被引用
+        // 八个按钮权限：查询/创建/更新/删除/导出/导入/被引用/查看明文
         //
         // ⚠️ 导出与导入这两个不是「可选按钮」，运行时接口硬性要求它们：
         // FormDesignRuntimeController 的 export / import 端点校验的权限串就是
@@ -637,10 +637,26 @@ public class FormDesignServiceImpl implements FormDesignService {
         // 所以不建这一行的话，管理员想收紧或放开「本表单能不能被别的表单关联」
         // 时**根本没有可授权的对象**，而 S8 之前也没有界面能现场补建。
         // 它不是一个用户点得到的按钮，但它是一个要能被授权的东西
+        //
+        // ⚠️ view-plain（查看明文）同理，但它的方向是反的 —— 它不是「不建就没法收紧」，
+        // 而是「不建就人人可看」。plain-field 端点的全部意义就是绕过脱敏，
+        // 只挂 update 的话，任何能改这条数据的人都能还原真手机号，
+        // 而「能改」与「能看明文」在真实组织里往往不是同一批人
+        // （客服能改联系方式，但明文号码只给风控主管）。
+        //
+        // 🔴 它是 BUSINESS_VERB 档（PermissionStringResolver：末段动词不在映射表里），
+        //    所以【不塌缩】、自成一行资源、动作维度恒为 VIEW。
+        //    这是刻意的：塌缩会把它并进 (表单身份, VIEW) —— 于是「能查列表」就等于「能看明文」，
+        //    恰好是本次要拆开的那件事。别把它加进 VERB_TO_ACTION「顺手规整」。
+        //
+        // ⚠️ 本改动只对【此后首次发布】的表单生效：菜单只在 firstPublish 时建。
+        //    存量已发布表单没有这一行，其「查看明文」按钮会被前端 v-hasPermi 隐藏
+        //    （不是点了报 403）。要恢复能力需重新走一次发布建菜单，或手工补按钮资源
         List<FormDesignPublishRespVO.PermissionConfig> permissions = new ArrayList<>();
         String[][] actions = {
                 {"query", "查询"}, {"create", "新增"}, {"update", "修改"}, {"delete", "删除"},
-                {"export", "导出"}, {"import", "导入"}, {"reference", "被引用"}
+                {"export", "导出"}, {"import", "导入"}, {"reference", "被引用"},
+                {"view-plain", "查看明文"}
         };
         for (int i = 0; i < actions.length; i++) {
             FormDesignPublishRespVO.PermissionConfig perm = new FormDesignPublishRespVO.PermissionConfig();

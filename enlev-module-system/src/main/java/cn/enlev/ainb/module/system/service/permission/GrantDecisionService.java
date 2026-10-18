@@ -386,8 +386,16 @@ public class GrantDecisionService {
      * {@link #evictResourceChainCache()} 清掉这个缓存；否则旧的祖先链会一直生效，
      * 新配的授权对已经在线的应用实例不生效（重启才生效）。
      * 这是一个比 Redis 更隐蔽的失效风险：Redis key 的 TTL 到了自然失效，
-     * 这里不会。已知的写路径（表单发布、菜单 CRUD）在各自的 Service 里调用本方法，
-     * 见 {@link DatasetResourceServiceImpl} 与 {@code MenuServiceImpl}。
+     * 这里不会。
+     *
+     * <p>🔴 全部写路径收口在 {@code ResourceServiceImpl} 的 5 个写方法里统一驱逐
+     *（create / update / delete / delete-list / syncFromMenu，见其 {@code evictChainCache}）：
+     * 表单发布（{@code DatasetResourceServiceImpl}）、菜单 CRUD（{@code MenuServiceImpl}）、
+     * BPM 部署钩子（{@code ProcessResourceApiImpl#registerProcess}）建资源行走的都是这 5 个方法。
+     * <b>曾经这里注释写着「各自 Service 里调用」，但全仓库一个调用方都没有</b> ——
+     * 实测后果：BPM 发布时部署钩子在 registerProcess 之前若按新 key 判过一次权限，
+     * 空链入缓存且永不失效，该流程对所有人「谁都发不了」，只有重启后端才恢复。
+     * 新增任何直接写 {@code resourceMapper} 的代码都必须补一次驱逐。
      *
      * 压测前：每次链查询 = 1 次批量 path IN + N 次祖先路径 = ~100ms（idx 缺失导致全扫）
      * 压测后（缓存命中）：~0ms

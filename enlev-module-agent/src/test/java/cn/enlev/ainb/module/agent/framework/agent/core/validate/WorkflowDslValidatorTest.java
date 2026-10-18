@@ -3445,7 +3445,7 @@ class WorkflowDslValidatorTest {
         assertTrue(r.isPassed(),
                 "childOut 是子流程那个 capture 的 outputVar，运行期它就在子图写回后的共享 state 里："
                         + r.toFeedback());
-        assertFalse(r.toFeedback().contains("运行期解析不到"), r.toFeedback());
+        assertFalse(r.toFeedback().contains("运行期这一格会被替成"), r.toFeedback());
     }
 
     /**
@@ -3466,7 +3466,11 @@ class WorkflowDslValidatorTest {
         assertEquals(1, r.getErrors().size(), r.toFeedback());
         String error = r.getErrors().get(0);
         assertTrue(error.contains("childOtu"), "要点名那个解析不到的根变量：" + error);
-        assertTrue(error.contains("运行期解析不到"), error);
+        // 🔴 标记串是「运行期这一格会被替成」而不是旧文案那句「运行期解析不到会把占位符原样当值传下去」：
+        //    旧那句是<b>错的</b>（解析不到时落成的是空串，不是原样传下去 —— 见规则头 javadoc），
+        //    2026-10-18 随 V35 一起改正。本条要钉的是「子名字表真被加载」，与那半句措辞无关，
+        //    故只跟着换标记串，判据不变。
+        assertTrue(error.contains("运行期这一格会被替成"), error);
     }
 
     /**
@@ -6910,6 +6914,722 @@ class WorkflowDslValidatorTest {
                    {"from":"say_hit","to":"END"},{"from":"say_miss","to":"END"}
                  ]}
                 """.formatted(triggerJson);
+    }
+
+    // ==================== ㉓ 条件节点能给出的路由值没有对应的 case（V33） ====================
+
+    /**
+     * V33 文案的标记串：取自 {@code validateRouteKeysCoveredByCases} 那句里<b>只有它会出现</b>的一段。
+     * 用标记过滤而不是断言 {@code getErrors().size()}，与 ⑯ 节的 {@link #COND_EDGE_SOURCE_HINT} 同一个理由：
+     * V25 与 V33 看的是同一条条件边的两侧，本节有几条用例故意让 V25 一起响。
+     */
+    private static final String ROUTE_KEY_HINT = "在这条条件边的 cases 里没有对应的键";
+
+    /** 数一数带标记串的 error，顺带把原文交出去当断言消息（红了才看得见到底报了什么） */
+    private static List<String> routeKeyErrors(AgentValidateResult r) {
+        return r.getErrors().stream().filter(e -> e.contains(ROUTE_KEY_HINT)).toList();
+    }
+
+    /**
+     * 拼一份「START → calc(script 写 flag) → gate →〔条件边〕→ 两条腿各写 output → END」
+     *
+     * <p>与 ⑯ 节的 {@link #confirmGateDsl} 同一个套路：把<b>其余规则全部喂饱</b>，好让每条用例只考 V33 一件事 ——
+     * 两条腿各有一个 llm 写 {@code output}（V20 闭嘴）、{@code flag} 真有节点写（V24 闭嘴，
+     * 且用的是 {@code is_true} 而不是 {@code exists}，故 V32 也闭嘴）、没有工具节点（V1/V2/V11 闭嘴）、
+     * 没有 {@code {{$.x}}} 占位符（V7/V8 闭嘴）。
+     *
+     * <p>🔴 刻意用 {@link #NO_TRIGGER}：本节的旋钮只有「gate 列了哪些路由值」与「cases 收了哪些键」两格，
+     * 挂上 chat 触发器会把 V24（读的键有没有人写）也拉进来，两条规则一起响就看不出是谁判的红。
+     *
+     * @param gateNodeJson gate 节点整块（含结尾逗号）
+     * @param casesJson    条件边的 {@code cases} 对象
+     */
+    private static String routeKeyDsl(String gateNodeJson, String casesJson) {
+        return """
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"flag","type":"boolean"},
+                              {"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"calc","type":"script","config":{"code":"return true;","outputVar":"flag"}},
+                   %s
+                   {"id":"say_yes","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}},
+                   {"id":"say_no","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"calc"},{"from":"calc","to":"gate"},
+                   {"from":"gate","type":"conditional","cases":%s,"default":"say_no"},
+                   {"from":"say_yes","to":"END"},{"from":"say_no","to":"END"}
+                 ]}
+                """.formatted(gateNodeJson, casesJson);
+    }
+
+    /**
+     * 🔴 命中侧：作者<b>逐条列出</b>了两个路由值，cases 只收了一个。
+     *
+     * <p>运行期的实际行为是 {@code flag} 为假时 gate 写出 {@code "no"}，
+     * {@code addConditionalEdge} 查不到它就落 {@code default} —— 本例里 default 恰好是
+     * {@code say_no}，所以<b>结果看着是对的</b>。那正是它危险的地方：作者从此养成
+     * 「反正有 default 兜着」的习惯，等到哪一天 default 指的是另一条腿（V25 那个实测疤就是），
+     * 这条拼错/漏配的腿就会把流程带到完全相反的结果上，而执行记录仍然报成功。
+     */
+    private static final String TWO_TARGET_GATE = """
+            {"id":"gate","type":"condition.rule",
+             "config":{"branches":[{"target":"yes","conditions":[{"var":"flag","op":"is_true"}]},
+                                   {"target":"no","conditions":[{"var":"flag","op":"is_false"}]}]}},
+            """;
+
+    @Test
+    void validate_routeKeyMissingFromCases_rejected() throws Exception {
+        AgentValidateResult r = validate(routeKeyDsl(TWO_TARGET_GATE, "{\"yes\":\"say_yes\"}"));
+
+        assertFalse(r.isPassed(), "列出来的路由值没人接 ⟹ 那条腿永远走不到，不该放行：" + r.toFeedback());
+        List<String> hits = routeKeyErrors(r);
+        assertEquals(1, hits.size(), "该恰好一条 V33（一条边只报一条），多了就是同一格配置说了几遍：" + r.getErrors());
+        assertEquals(hits, r.getErrors(),
+                "夹具本身除了这一处必须是干净的：若还有别的规则在响，上面那句 assertFalse(isPassed) "
+                        + "就成了永真断言（与 ⑯ 节同一条纪律）：" + r.getErrors());
+        String msg = hits.get(0);
+        assertTrue(msg.contains("节点(gate)"), "文案要点名是哪个条件节点，一份 DSL 里可能有好几个：" + msg);
+        assertTrue(msg.contains("「no」"), "要点名缺的是哪个路由值，否则作者得自己去数 branches：" + msg);
+        assertFalse(msg.contains("「yes」"), "已经被 cases 收下的那个不该被点名，否则作者会去改没病的一格：" + msg);
+        assertTrue(msg.contains("say_no"), "要说清「实际会落到哪条腿」，作者才知道后果是什么：" + msg);
+        assertTrue(msg.contains("逐字"),
+                "必须把「比对是逐字的」说出来：漏一个空格与拼错一个字母是这一格的两种主要错法，"
+                        + "不说清作者会以为自己写的「差不多就行」：" + msg);
+        assertTrue(r.getWarnings().stream().noneMatch(w -> w.contains(ROUTE_KEY_HINT)),
+                "这条必须是 error：降到 warning 就等于放「那条腿一次也走不到、执行却报成功」的草稿发布："
+                        + r.getWarnings());
+    }
+
+    /**
+     * 🔴 反向对照（阳性）：把缺的那个键补进 cases，整份体检就该干净通过 —— 0 error、0 warning。
+     *
+     * <p>钉的是「模型照文案改完不会还是红的」：改完还红，自修正回路就会在 {@code maxRounds} 里空转烧钱
+     * （⑭⑮⑯ 三节都记着这个坑）。
+     */
+    @Test
+    void validate_routeKeyCoveredByCases_passed() throws Exception {
+        AgentValidateResult r = validate(routeKeyDsl(TWO_TARGET_GATE,
+                "{\"yes\":\"say_yes\",\"no\":\"say_no\"}"));
+
+        assertTrue(routeKeyErrors(r).isEmpty(), "两个路由值都被 cases 收下了，V33 该闭嘴：" + r.getErrors());
+        assertTrue(r.isPassed(), "文案给的出路①必须走得通：" + r.toFeedback());
+        assertTrue(r.getWarnings().isEmpty(), r.getWarnings().toString());
+    }
+
+    /**
+     * 🔴 只差一个<b>首尾空格</b>也必须判红 —— 这一条钉的是「校验器不许比运行期宽容」
+     *
+     * <p>三处写入/读取方全都不 trim（{@code RuleConditionNodeExecutor} 的
+     * {@code String.valueOf(target)}、{@code LlmConditionNodeExecutor#matchChoice} 返回的原样 choice、
+     * {@code addConditionalEdge} 建 {@code routeMap} 用的原样键），所以 {@code "no "} 与 {@code "no"}
+     * 在运行期就是两个不同的路由值。
+     *
+     * <p>⚠️ 一旦有人「好心」在校验器里 trim 一下（或复用 {@code addTrimmedKey} —— 那个是给 state 键名用的，
+     * 键名确实到处 trim，口径正好相反），本条就会变绿，而流程照样静默落 default：
+     * 那是<b>亲手造一个假绿</b>，比没有这条规则更坏。
+     *
+     * <p>🔴 夹具刻意用字符串拼接而不是文本块：Java 文本块会吃掉每行<b>行尾</b>的空白，
+     * 用文本块写这个用例的话那个空格根本进不了 JSON，测试会「绿得毫无意义」。
+     */
+    @Test
+    void validate_routeKeyDiffersByTrailingSpace_rejected() throws Exception {
+        String gate = "{\"id\":\"gate\",\"type\":\"condition.rule\",\"config\":{\"branches\":["
+                + "{\"target\":\"yes\",\"conditions\":[{\"var\":\"flag\",\"op\":\"is_true\"}]},"
+                + "{\"target\":\"no \",\"conditions\":[{\"var\":\"flag\",\"op\":\"is_false\"}]}]}},";
+        AgentValidateResult r = validate(routeKeyDsl(gate, "{\"yes\":\"say_yes\",\"no\":\"say_no\"}"));
+
+        List<String> hits = routeKeyErrors(r);
+        assertEquals(1, hits.size(), "差一个空格就是差：运行期不 trim，校验器也不许 trim：" + r.toFeedback());
+        assertTrue(hits.get(0).contains("「no 」"),
+                "点名的必须是原样那个值（含空格），否则作者对着文案看不出自己错在哪：" + hits.get(0));
+    }
+
+    /** 同上，只是把空格换成大小写 —— {@code addConditionalEdge} 的 {@code containsKey} 同样区分大小写 */
+    @Test
+    void validate_routeKeyDiffersByCase_rejected() throws Exception {
+        String gate = """
+                {"id":"gate","type":"condition.rule",
+                 "config":{"branches":[{"target":"Yes","conditions":[{"var":"flag","op":"is_true"}]}]}},
+                """;
+        AgentValidateResult r = validate(routeKeyDsl(gate, "{\"yes\":\"say_yes\"}"));
+
+        List<String> hits = routeKeyErrors(r);
+        assertEquals(1, hits.size(), "大小写不同就是不同的路由值：" + r.toFeedback());
+        assertTrue(hits.get(0).contains("「Yes」"), hits.get(0));
+    }
+
+    /**
+     * 🔴 {@code config.default} <b>不在射程内</b> —— 这一条钉的是规则的边界，别「顺手补全」
+     *
+     * <p>用的是库里 def 416「设备管理表单创建与体检」（PUBLISHED）的真实形状：
+     * {@code branches=[{target:"yes"}]} + {@code default:"no"}，而 cases 里<b>只有</b> {@code yes}。
+     * 它跑得好好的，因为 {@code config.default} 是「一个分支都没命中」的兜底路由值，
+     * 而兜底的自然接手方本来就是<b>边的</b> {@code default}（这里正是 {@code say_no}）——
+     * 作者没把它写进 cases，说明他没打算给它专属目标，<b>没有被顶替掉的意图</b>。
+     *
+     * <p>⚠️ 把 {@code config.default} 算进来的后果不是「多报一条」那么轻：{@code error} 是<b>拦发布</b>的，
+     * 于是这个正在用的流程<b>再也发不了版</b>，而提示它的文案还会让作者去改一处本来没坏的配置。
+     * 提示词那句「逐字一致」点名的也只有 {@code branches[].target} 与 {@code choices} 两格。
+     */
+    @Test
+    void validate_ruleConditionDefaultRouteValue_exempt() throws Exception {
+        String gate = """
+                {"id":"gate","type":"condition.rule",
+                 "config":{"branches":[{"target":"yes","conditions":[{"var":"flag","op":"is_true"}]}],
+                           "default":"no"}},
+                """;
+        AgentValidateResult r = validate(routeKeyDsl(gate, "{\"yes\":\"say_yes\"}"));
+
+        assertTrue(routeKeyErrors(r).isEmpty(),
+                "config.default 是兜底路由值，落边的 default 正是它该有的去处：" + r.toFeedback());
+        assertTrue(r.isPassed(), "def 416 的形状必须能发布：" + r.toFeedback());
+    }
+
+    /** 另一种写入方：{@code condition.llm} 的路由值来自 {@code choices}，同样要与 cases 逐字对齐 */
+    @Test
+    void validate_llmChoiceMissingFromCases_rejected() throws Exception {
+        String gate = """
+                {"id":"gate","type":"condition.llm",
+                 "config":{"prompt":"flag 是真的吗？","choices":["yes","no"]}},
+                """;
+        AgentValidateResult r = validate(routeKeyDsl(gate, "{\"yes\":\"say_yes\"}"));
+
+        List<String> hits = routeKeyErrors(r);
+        assertEquals(1, hits.size(), "模型从 choices 里选出 no 时，条件边查不到它就落 default：" + r.toFeedback());
+        assertTrue(hits.get(0).contains("condition.llm"),
+                "出路要点名到具体节点类型（改 choices 还是改 branches[].target，两格的字段名不同）："
+                        + hits.get(0));
+    }
+
+    /**
+     * 豁免 ②：出发点不是会写路由键的那两种节点时，V33 必须<b>整条沉默</b>，由 V25 说
+     *
+     * <p>钉的是「一个根因只说一遍」：{@code script} 出发的条件边，cases 里的键<b>一个</b>都命中不了
+     * （没人写路由键），此时再叠一条「这两个键没有对应的 case」是把同一个坏边说成两个毛病，
+     * 而第二条的说法还是错的 —— 问题不在键对不对，在于压根没人写那个键。
+     */
+    @Test
+    void validate_routeKeyCheckSilentWhenSourceIsNotAWriter() throws Exception {
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"flag","type":"boolean"},
+                              {"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"calc","type":"script","config":{"code":"return true;","outputVar":"flag"}},
+                   {"id":"say_yes","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}},
+                   {"id":"say_no","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"calc"},
+                   {"from":"calc","type":"conditional","cases":{"yes":"say_yes","no":"say_no"},
+                    "default":"say_no"},
+                   {"from":"say_yes","to":"END"},{"from":"say_no","to":"END"}
+                 ]}
+                """);
+
+        assertTrue(routeKeyErrors(r).isEmpty(), "V33 该把这条边让给 V25：" + r.getErrors());
+        assertEquals(1, condEdgeSourceErrors(r).size(),
+                "阳性对照：这条边确实坏，只是归 V25 说 —— 若这里也是 0，"
+                        + "上面那句「V33 沉默」就可能是整条规则没跑（假绿）：" + r.getErrors());
+    }
+
+    /**
+     * 豁免 ①：条件节点没有<b>条件</b>出边时，它写什么路由值都无害 —— 普通边压根不读那个键
+     *
+     * <p>这一档同时覆盖了内层图（{@code iteration.body} / {@code parallel.branches}）里的条件节点：
+     * 按规范它们不许出现在 {@code edges[]}（V18 那节记着编译器硬性拒绝），故天然落在本豁免里，
+     * 不需要专门判一层。
+     */
+    @Test
+    void validate_conditionNodeWithPlainOutEdge_exempt() throws Exception {
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"flag","type":"boolean"},
+                              {"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"calc","type":"script","config":{"code":"return true;","outputVar":"flag"}},
+                   {"id":"gate","type":"condition.rule",
+                    "config":{"branches":[{"target":"没人接也无所谓","conditions":[{"var":"flag","op":"is_true"}]}]}},
+                   {"id":"say","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"calc"},{"from":"calc","to":"gate"},
+                   {"from":"gate","to":"say"},{"from":"say","to":"END"}
+                 ]}
+                """);
+
+        assertTrue(routeKeyErrors(r).isEmpty(), "普通边不读路由键，V33 无从判起：" + r.getErrors());
+        assertTrue(r.isPassed(), r.toFeedback());
+    }
+
+    // ==================== ㉔ 一个节点最多一条普通出边（V34） ====================
+
+    /**
+     * V34 文案的标记串。与 ⑯ 节的 {@link #COND_EDGE_SOURCE_HINT} 同一个理由用标记过滤：
+     * 本节有几条用例故意让别的规则一起响（豁免档要的就是「别人报、V34 不报」）。
+     */
+    private static final String PLAIN_OUT_EDGE_HINT = "条普通出边";
+
+    private static List<String> plainOutEdgeErrors(AgentValidateResult r) {
+        return r.getErrors().stream().filter(e -> e.contains(PLAIN_OUT_EDGE_HINT)).toList();
+    }
+
+    /**
+     * 🔴 命中侧：定义 900215（2026-10-18，M4 第二轮 s1 实录）的真实形状 ——
+     * AI 规划器把 {@code hitl.confirm} 的「同意 / 拒绝」画成了<b>两条普通出边</b>
+     * （{@code confirm_publish→publish} 与 {@code confirm_publish→report_cancel}）。
+     *
+     * <p>那次的代价是整场录制作废：体检全绿、发布成功、草稿卡上九个节点排得整整齐齐，
+     * 用户点「确认并运行」之后 {@code StateGraph.compile()} 才抛
+     * {@code GraphStateException: parallel node [confirm_publish] must have only one target,
+     * but [__END__, report_success] have been found!}（执行 215 FAILED，{@code failed_at_node} 是 NULL）。
+     * 根因是发布前体检走 {@code dryRunValidate} → {@code buildStateGraph}，<b>只建图、不 compile</b>，
+     * 于是这条约束在 V34 之前没有任何一层拦得住。
+     *
+     * <p>这里用 ⑯ 节那份夹具复刻同一形状（ask 同时接 gate 与 say_no），
+     * 好让「命中」与「改完就绿」两侧只差那一条边。
+     */
+    @Test
+    void validate_twoPlainOutEdgesFromOneNode_rejected() throws Exception {
+        AgentValidateResult r = validate(confirmGateDsl(trigger("chat"), RULE_GATE_NODE,
+                "{\"from\":\"ask\",\"to\":\"gate\"},{\"from\":\"ask\",\"to\":\"say_no\"},", "gate"));
+
+        List<String> hits = plainOutEdgeErrors(r);
+        assertEquals(1, hits.size(), "两条普通出边该恰好报一条 V34，多了就是同一个根因说了几遍：" + r.getErrors());
+        String msg = hits.get(0);
+        assertTrue(msg.contains("节点(ask)"), "文案要点名是哪个节点在分叉：" + msg);
+        assertTrue(msg.contains("gate、say_no"),
+                "两个目标都要列出来，且顺序跟 edges[] 里的书写顺序一致（模型才认得出自己写的是哪两条）：" + msg);
+        assertTrue(msg.contains("condition.rule") && msg.contains("approveVar"),
+                "出路要点名到具体节点类型<b>和</b>它的 var 填什么 —— 光说「加个条件节点」，"
+                        + "模型改完就撞 V24，自修正回路白烧一轮（⑯ 节同一条纪律）：" + msg);
+        assertTrue(msg.contains("体检阶段看不出来"),
+                "要说清「为什么草稿卡是全绿的」，否则作者会以为是自己点错了地方：" + msg);
+        assertTrue(r.getWarnings().stream().noneMatch(w -> w.contains(PLAIN_OUT_EDGE_HINT)),
+                "这条必须是 error：降到 warning 就等于放一张「一确认就崩、还指不出崩在哪」的草稿走到用户面前："
+                        + r.getWarnings());
+    }
+
+    /**
+     * 🔴 反向对照（阳性）：把上面那<b>多余的一条</b>普通出边删掉，整份体检就该干净通过。
+     *
+     * <p>钉的是 V34 给出的出路真能走通 —— 这份 DSL 正是 ⑯ 节 {@code
+     * validate_conditionalEdgeFromRuleCondition_passed} 的那份，故它同时证明
+     * V34 与 V25/V24 <b>一起可满足</b>：分叉交给 condition.rule，ask 只留一条普通出边。
+     */
+    @Test
+    void validate_singlePlainOutEdge_passed() throws Exception {
+        AgentValidateResult r = validate(confirmGateDsl(trigger("chat"), RULE_GATE_NODE,
+                "{\"from\":\"ask\",\"to\":\"gate\"},", "gate"));
+
+        assertTrue(plainOutEdgeErrors(r).isEmpty(), "一条普通出边是正常形状，V34 该闭嘴：" + r.getErrors());
+        assertTrue(r.isPassed(), "文案给的出路必须走得通：" + r.toFeedback());
+        assertTrue(r.getWarnings().isEmpty(), r.getWarnings().toString());
+    }
+
+    /**
+     * 豁免 ①：{@code parallel} 节点的两条出边不是「分叉」，是 fan-out 的 join 目标写法，
+     * 而编译器另有一档「parallel 节点只能有一条出边」当场拒绝 —— V34 不重复报。
+     *
+     * <p>🔴 阳性对照放在<b>同一份 DSL</b> 里：ask 那两条普通出边照样被 V34 点名。
+     * 少了这一手，「V34 对 par 沉默」就可能是整条规则没跑（假绿，㉓ 节末尾那条纪律）。
+     */
+    @Test
+    void validate_parallelSourceWithTwoOutEdges_exempt() throws Exception {
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"confirm_it","type":"boolean"},
+                              {"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"ask","type":"hitl.confirm","config":{"approveVar":"confirm_it"}},
+                   {"id":"par","type":"parallel",
+                    "config":{"join":"all","maxParallelism":2,"branches":[["lft"],["rgt"]]}},
+                   {"id":"lft","type":"llm","config":{"prompt":"左边","outputVar":"output"}},
+                   {"id":"rgt","type":"llm","config":{"prompt":"右边","outputVar":"output"}},
+                   {"id":"tail","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"ask"},
+                   {"from":"ask","to":"par"},{"from":"ask","to":"tail"},
+                   {"from":"par","to":"tail"},{"from":"par","to":"END"},
+                   {"from":"tail","to":"END"}
+                 ]}
+                """);
+
+        List<String> hits = plainOutEdgeErrors(r);
+        assertEquals(1, hits.size(),
+                "阳性对照：规则确实在跑，只是豁免了 parallel —— 若这里是 0，下面那句「对 par 沉默」就没意义了："
+                        + r.getErrors());
+        assertTrue(hits.get(0).contains("节点(ask)"), hits.get(0));
+        assertTrue(hits.stream().noneMatch(e -> e.contains("节点(par)")),
+                "parallel 的出边归编译器那档说，V34 不该重复报：" + hits);
+    }
+
+    /**
+     * 豁免 ③：{@code from} 解析不到任何已声明节点时 V34 整条沉默，由 {@code validateEdges} 说
+     *
+     * <p>同一个坏端点再叠一条「它有两条普通出边」，等于把一个根因说成两个毛病，
+     * 而第二条的说法还是错的 —— 问题不在边挂了几条，在那个节点压根不存在。
+     */
+    @Test
+    void validate_unresolvableSource_exempt() throws Exception {
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"a","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}},
+                   {"id":"b","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"ghost"},{"from":"ghost","to":"a"},{"from":"ghost","to":"b"},
+                   {"from":"a","to":"END"},{"from":"b","to":"END"}
+                 ]}
+                """);
+
+        assertTrue(plainOutEdgeErrors(r).isEmpty(), "V34 该把这个端点让给 validateEdges：" + r.getErrors());
+        assertTrue(r.getErrors().stream().anyMatch(e -> e.contains("解析不到任何节点")),
+                "阳性对照：这条 DSL 确实坏，只是归别人说 —— 若这里也是空，"
+                        + "上面那句「V34 沉默」就可能是整条规则没跑（假绿）：" + r.getErrors());
+    }
+
+    /**
+     * 豁免 ②：条件边指向多个目标是它的<b>本职</b>，不算分叉
+     *
+     * <p>这一档在 ⑯ 节的正解里天天出现（一条条件边同时给出 yes/no 两个目标 + default），
+     * 但那里断言的是 V25 沉默；本条把「V34 也不许把它数成两条出边」单独钉一次 ——
+     * 判据是 {@code edge.isConditional()}，不是数 cases 的键。
+     */
+    @Test
+    void validate_conditionalEdgeNotCountedAsPlainOutEdge() throws Exception {
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"flag","type":"boolean"},
+                              {"key":"output","type":"string"}],
+                 "nodes":[
+                   {"id":"calc","type":"script","config":{"code":"return true;","outputVar":"flag"}},
+                   {"id":"gate","type":"condition.rule",
+                    "config":{"branches":[{"target":"yes","conditions":[{"var":"flag","op":"is_true"}]}],
+                              "default":"no"}},
+                   {"id":"say_yes","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}},
+                   {"id":"say_no","type":"llm","config":{"prompt":"说清结果","outputVar":"output"}}
+                 ],
+                 "edges":[
+                   {"from":"START","to":"calc"},{"from":"calc","to":"gate"},
+                   {"from":"gate","type":"conditional","cases":{"yes":"say_yes","no":"say_no"},
+                    "default":"say_no"},
+                   {"from":"say_yes","to":"END"},{"from":"say_no","to":"END"}
+                 ]}
+                """);
+
+        assertTrue(plainOutEdgeErrors(r).isEmpty(), "条件边的多目标不是分叉：" + r.getErrors());
+        assertTrue(r.isPassed(), r.toFeedback());
+    }
+
+    // ==================== ㉕ tool.args 里占位符的子键不存在（V35） ====================
+
+    /**
+     * V35 文案的标记串。与本节其余标记串同一个理由用过滤而不断总数：
+     * 消费节点写坏的子键往往同时踩到别的规则，断总数就成了「测 A 却因为 B 变红」。
+     */
+    private static final String SUBKEY_HINT = "的顶层键只有";
+
+    private static List<String> subkeyErrors(AgentValidateResult r) {
+        return r.getErrors().stream().filter(e -> e.contains(SUBKEY_HINT)).toList();
+    }
+
+    /**
+     * 登记一个内置工具桩并声明它的<b>顶层键</b>（V35 的唯一依据）
+     *
+     * <p>🔴 与 {@link #stubToolShape} 刻意分成两个方法而不是给那边加一个参数：
+     * 那边「{@code arrayKeys} 为空」的意思是<b>「确实不回数组」</b>（V26 敢据此断言），
+     * 这边「{@code resultKeys} 为空」的意思是<b>「平台还没登记」</b>（V35 必须沉默）。
+     * 同一个空列表在两处语义相反，合成一个方法迟早有人把一档当另一档用。
+     */
+    private void stubToolResultKeys(String name, RiskLevel risk, List<String> resultKeys) {
+        stubBuiltinTool(name, risk);
+        AgentToolRegistry.ToolDefinition def = toolStubs.get(name);
+        when(def.getDeclaredResultKeys()).thenReturn(resultKeys);
+        when(def.isDeclaredResultShapeKnown()).thenReturn(true);
+    }
+
+    /**
+     * 登记一个「形状可静态声明、但顶层键<b>没登记</b>」的桩 —— 51 个内置工具里绝大多数当下的真实状态
+     *
+     * <p>🔴 不能靠 Mockito 的默认值来充当这一档：默认 {@code isDeclaredResultShapeKnown()} 是 false，
+     * 那样「V35 对未登记的工具沉默」就会被 {@code shapeKnown} 那道闸解释掉，
+     * 用例绿了也说明不了「空键列表 = 不知道」这条边界真的落地了。故这里把 shapeKnown 显式钉成 true。
+     */
+    private void stubToolKeysUnregistered(String name, RiskLevel risk) {
+        stubToolResultKeys(name, risk, List.of());
+    }
+
+    /**
+     * 本节的标准舞台：三个产出节点（已登记键 / 未登记键 / 形状不可知）串在一个消费节点前面
+     *
+     * <p>🔴 三个产出者<b>同时在场</b>是刻意的：每条豁免用例都能在<b>同一份 DSL</b> 里
+     * 顺带断言「已登记那一格照样被点名」（阳性对照）。少了这一手，
+     * 「V35 对某档沉默」就可能是整条规则没跑（假绿，㉓/㉔ 两节末尾那条纪律）。
+     *
+     * <p>⚠️ 工具键用中性的 {@code tbl_*} 而不是真名 {@code datamodel_create} / {@code datamodel_structure}：
+     * 真名各自还挂着别的规则（V21 的 args 形状、V30 的系统列），
+     * 用它们会让本节的红绿说明不了 V35 判得对不对。真实事故形状记在规则头 javadoc 里。
+     */
+    private static String subkeyStageDsl(String consumerArgsJson) {
+        return """
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"create_out","type":"object"},
+                              {"key":"raw_out","type":"object"},{"key":"dyn_out","type":"object"},
+                              {"key":"struct_out","type":"object"}],
+                 "nodes":[
+                   {"id":"create_tbl","type":"tool",
+                    "config":{"toolId":"tbl_create","args":{},"outputVar":"create_out"}},
+                   {"id":"raw_tbl","type":"tool",
+                    "config":{"toolId":"tbl_raw","args":{},"outputVar":"raw_out"}},
+                   {"id":"dyn_tbl","type":"tool",
+                    "config":{"toolId":"tbl_dyn","args":{},"outputVar":"dyn_out"}},
+                   {"id":"read_tbl","type":"tool",
+                    "config":{"toolId":"tbl_structure","args":%s,"outputVar":"struct_out"}}
+                 ],
+                 "edges":[{"from":"START","to":"create_tbl"},{"from":"create_tbl","to":"raw_tbl"},
+                          {"from":"raw_tbl","to":"dyn_tbl"},{"from":"dyn_tbl","to":"read_tbl"},
+                          {"from":"read_tbl","to":"END"}]}
+                """.formatted(consumerArgsJson);
+    }
+
+    /** 把标准舞台的三个产出者登记好；用例只需再动消费节点的 args */
+    private void stubSubkeyStage() {
+        stubToolResultKeys("tbl_create", RiskLevel.LOW,
+                List.of("id", "tableName", "columnCount", "message", "skipped", "warnings", "改表须知"));
+        stubToolKeysUnregistered("tbl_raw", RiskLevel.LOW);
+        stubBuiltinTool("tbl_dyn", RiskLevel.LOW);
+        // 🔴 形状不可知那一档<b>照样登记键名</b>：若这里也留空，「V35 对 dyn_out 沉默」
+        //    就能被「未登记」解释掉，shapeKnown 那道闸等于没测
+        when(toolStubs.get("tbl_dyn").getDeclaredResultKeys()).thenReturn(List.of("id", "rows"));
+        when(toolStubs.get("tbl_dyn").isDeclaredResultShapeKnown()).thenReturn(false);
+        stubBuiltinTool("tbl_structure", RiskLevel.READ_ONLY);
+    }
+
+    /**
+     * 🔴 命中侧：定义 900217（2026-10-18，M4 第四轮 s1 实录）的真实形状 ——
+     * 建表结果<b>扁平</b>（{@code id} 在顶层），规划器却给下游写了 {@code {{$.create_out.model.id}}}，
+     * 把入参那层 {@code args.model} 的嵌套镜像到了出参上。
+     *
+     * <p>那次的表现是执行 217 FAILED，报错「工具(datamodel_structure)的参数不合法：
+     * id 必须是数字，收到的是：」—— 冒号后面空的。取不到值时
+     * {@code StatePathNavigator} 刻意返回 null、{@code StateTemplateResolver} 再把它落成空串，
+     * 一路没有任何一处会说「你那个 {@code .model} 是编的」。
+     * 而发布前体检全绿，因为 {@code PLACEHOLDER_ROOT} 只抓到第一段 {@code create_out}，那一段确实有人产出。
+     */
+    @Test
+    void validate_toolArgSubkeyNotDeclared_rejected() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"id\":\"{{$.create_out.model.id}}\",\"note\":\"{{$.raw_out.whatever}}\"}"));
+
+        List<String> hits = subkeyErrors(r);
+        assertEquals(1, hits.size(),
+                "写坏的子键该恰好报一条 V35，多了就是同一个根因说了几遍：" + r.getErrors());
+        String msg = hits.get(0);
+        assertTrue(msg.contains("节点(id=read_tbl)"), "文案要点名是哪个节点在取子键：" + msg);
+        assertTrue(msg.contains("的参数 id "), "要点名是哪一格参数，模型才知道改哪儿：" + msg);
+        assertTrue(msg.contains("create_out") && msg.contains("model"),
+                "要把写错的那段路径原样印出来，模型才认得出自己写的是哪一个：" + msg);
+        assertTrue(msg.contains("id / tableName / columnCount"),
+                "出路必须是「正确键名的清单」而不是一句「写错了」—— 光说没有 .model 这一层，"
+                        + "模型下一轮只会换一个别的猜法（同 ⑯/㉔ 两节那条纪律）：" + msg);
+        assertTrue(msg.contains("安静地变成空串"),
+                "要说清运行期的真实后果，否则作者会以为「取不到就原样传下去」、"
+                        + "从而以为下游能看出这是个占位符：" + msg);
+        assertTrue(hits.stream().noneMatch(e -> e.contains("note")),
+                "同一份 DSL 里未登记键的那一格必须沉默（阳性对照见下一条）：" + hits);
+        assertTrue(r.getWarnings().stream().noneMatch(w -> w.contains(SUBKEY_HINT)),
+                "这条必须是 error：降到 warning 就等于放一张「一运行就炸、还指不出炸在哪」的草稿走到用户面前："
+                        + r.getWarnings());
+    }
+
+    /**
+     * 🔴 反向对照（阳性）：把 {@code .model} 那一层去掉，整份体检就该干净通过
+     *
+     * <p>钉的是 V35 给出的出路真能走通 —— {@code {{$.create_out.id}}} 正是规则头那段
+     * 「结果对象本身就是扁平的」要教模型写的那个形状。
+     */
+    @Test
+    void validate_toolArgSubkeyDeclared_passed() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"id\":\"{{$.create_out.id}}\",\"note\":\"{{$.raw_out.whatever}}\"}"));
+
+        assertTrue(subkeyErrors(r).isEmpty(), "已登记的子键是正常形状，V35 该闭嘴：" + r.getErrors());
+        assertTrue(r.isPassed(), "文案给的出路必须走得通：" + r.toFeedback());
+        assertTrue(r.getWarnings().isEmpty(), r.getWarnings().toString());
+    }
+
+    /**
+     * 豁免 ①：产出者<b>未登记</b>顶层键 ⟹ 沉默（宁可漏报，不可误报）
+     *
+     * <p>这一档是 V35 唯一敢静默的正当理由：{@code resultKeys()} 返回空的意思是
+     * 「平台还没审到这个工具」，不是「它不回对象」。拿「不知道」当「没有」去报 error，
+     * 会把一份本来能跑的流程拦在体检外，而用户没法证明平台说错了。
+     */
+    @Test
+    void validate_toolArgSubkeyUnregisteredProducer_exempt() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"note\":\"{{$.raw_out.anything.at.all}}\",\"id\":\"{{$.create_out.model.id}}\"}"));
+
+        assertTrue(subkeyErrors(r).stream().noneMatch(e -> e.contains("note")),
+                "未登记键的工具不该被判：" + subkeyErrors(r));
+        assertEquals(1, subkeyErrors(r).size(),
+                "阳性对照：规则确实在跑，只是豁免了未登记的那一格 —— 若这里是 0，"
+                        + "上面那句「沉默」就没意义了：" + r.getErrors());
+        assertTrue(subkeyErrors(r).get(0).contains("的参数 id "), subkeyErrors(r).toString());
+    }
+
+    /**
+     * 豁免 ②：产出者<b>形状不可知</b>（{@code resultShapeKnown()=false}，即 {@code source=DATA_INTERFACE}
+     * 那类结果随接口而定的工具）⟹ 沉默
+     *
+     * <p>🔴 桩里<b>照样登记了键名</b>（见 {@link #stubSubkeyStage}）：若那一格也留空，
+     * 本条就会被「未登记」那道闸解释掉，{@code shapeKnown} 这一档等于没测 ——
+     * 而它恰恰是「不知道回什么」与「知道但不回对象」两件事里更容易被混掉的那一件。
+     */
+    @Test
+    void validate_toolArgSubkeyShapeUnknownProducer_exempt() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"v\":\"{{$.dyn_out.id}}\",\"id\":\"{{$.create_out.model.id}}\"}"));
+
+        assertTrue(subkeyErrors(r).stream().noneMatch(e -> e.contains("的参数 v ")),
+                "形状不可知就无从判起，报出来就是拿「不知道」当「没有」：" + subkeyErrors(r));
+        assertEquals(1, subkeyErrors(r).size(), "阳性对照：规则确实在跑：" + r.getErrors());
+    }
+
+    /**
+     * 豁免 ③：同一个变量有<b>多于一个</b>产出者 ⟹ 沉默
+     *
+     * <p>那时无法确定形状（两个工具各自回什么），猜就是误报。
+     * 与 V18/V24/V26 共用 {@code collectProducers} 那一份口径，故本条不另立判据。
+     */
+    @Test
+    void validate_toolArgSubkeyMultipleProducers_exempt() throws Exception {
+        stubSubkeyStage();
+        stubToolResultKeys("tbl_create2", RiskLevel.LOW, List.of("id", "tableName"));
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"create_out","type":"object"},
+                              {"key":"create2_out","type":"object"},{"key":"struct_out","type":"object"}],
+                 "nodes":[
+                   {"id":"p1","type":"tool","config":{"toolId":"tbl_create","args":{},"outputVar":"create_out"}},
+                   {"id":"p2","type":"tool","config":{"toolId":"tbl_raw","args":{},"outputVar":"create_out"}},
+                   {"id":"p3","type":"tool","config":{"toolId":"tbl_create2","args":{},"outputVar":"create2_out"}},
+                   {"id":"read_tbl","type":"tool","config":{"toolId":"tbl_structure",
+                     "args":{"id":"{{$.create_out.model.id}}","x":"{{$.create2_out.model.id}}"},
+                     "outputVar":"struct_out"}}
+                 ],
+                 "edges":[{"from":"START","to":"p1"},{"from":"p1","to":"p2"},{"from":"p2","to":"p3"},
+                          {"from":"p3","to":"read_tbl"},{"from":"read_tbl","to":"END"}]}
+                """);
+
+        assertTrue(subkeyErrors(r).stream().noneMatch(e -> e.contains("的参数 id ")),
+                "两个节点都写 create_out 时形状无从确定，V35 该让开：" + subkeyErrors(r));
+        assertEquals(1, subkeyErrors(r).size(), "阳性对照：单一产出者那一格照样被点名：" + r.getErrors());
+        assertTrue(subkeyErrors(r).get(0).contains("的参数 x "), subkeyErrors(r).toString());
+    }
+
+    /**
+     * 豁免 ④：产出者<b>不是 tool 节点</b>（{@code llm} / {@code script} 之流）⟹ 沉默
+     *
+     * <p>那些节点写进 state 的东西没有「工具代码里声明的顶层键」这个可证明的事实可依，
+     * 而 {@code llm} 出的 JSON 形状本来就是运行期才知道的。
+     */
+    @Test
+    void validate_toolArgSubkeyProducerNotTool_exempt() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"create_out","type":"object"},
+                              {"key":"create2_out","type":"object"},{"key":"struct_out","type":"object"}],
+                 "nodes":[
+                   {"id":"gen","type":"llm","config":{"prompt":"输出一段 JSON","outputVar":"create_out"}},
+                   {"id":"p3","type":"tool","config":{"toolId":"tbl_create","args":{},"outputVar":"create2_out"}},
+                   {"id":"read_tbl","type":"tool","config":{"toolId":"tbl_structure",
+                     "args":{"id":"{{$.create_out.model.id}}","x":"{{$.create2_out.model.id}}"},
+                     "outputVar":"struct_out"}}
+                 ],
+                 "edges":[{"from":"START","to":"gen"},{"from":"gen","to":"p3"},
+                          {"from":"p3","to":"read_tbl"},{"from":"read_tbl","to":"END"}]}
+                """);
+
+        assertTrue(subkeyErrors(r).stream().noneMatch(e -> e.contains("的参数 id ")),
+                "llm 写进 state 的形状静态看不见，V35 该让开：" + subkeyErrors(r));
+        assertEquals(1, subkeyErrors(r).size(), "阳性对照：tool 产出者那一格照样被点名：" + r.getErrors());
+        assertTrue(subkeyErrors(r).get(0).contains("的参数 x "), subkeyErrors(r).toString());
+    }
+
+    /**
+     * 豁免 ⑤：占位符<b>嵌在 args 的对象/数组里</b> ⟹ 沉默
+     *
+     * <p>{@code ToolNodeExecutor} 只对 args 的<b>顶层 String 值</b>做模板替换，嵌套的原样当字面串传下去。
+     * 扫得更宽就会去判一些运行期压根不解析的字符串，报了就是误报 ——
+     * 这也是本条与已被否决的 N17（「任意深度嵌套占位符加强制点」）的分界。
+     */
+    @Test
+    void validate_toolArgSubkeyNestedInObjectArg_exempt() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"model\":{\"id\":\"{{$.create_out.model.id}}\"},\"id\":\"{{$.create_out.model.id}}\"}"));
+
+        List<String> hits = subkeyErrors(r);
+        assertEquals(1, hits.size(),
+                "同一串坏路径写在两处，只有顶层那一处运行期真会解析，故只报一条：" + r.getErrors());
+        assertTrue(hits.get(0).contains("的参数 id "),
+                "报的必须是顶层那格，不是嵌套那格：" + hits.get(0));
+    }
+
+    /**
+     * 豁免 ⑥：产出者<b>压根认不出</b>（工具键打错）⟹ 沉默，由 V1 说
+     *
+     * <p>同一个坏键再叠一条「它的顶层键里没有 model」是错的 —— 平台根本不知道那个工具回什么。
+     */
+    @Test
+    void validate_toolArgSubkeyUnknownProducerTool_exempt() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate("""
+                {"id":"wf",
+                 "variables":[{"key":"input","type":"object"},{"key":"create_out","type":"object"},
+                              {"key":"struct_out","type":"object"}],
+                 "nodes":[
+                   {"id":"p1","type":"tool","config":{"toolId":"tbl_ghost","args":{},"outputVar":"create_out"}},
+                   {"id":"read_tbl","type":"tool","config":{"toolId":"tbl_structure",
+                     "args":{"id":"{{$.create_out.model.id}}"},"outputVar":"struct_out"}}
+                 ],
+                 "edges":[{"from":"START","to":"p1"},{"from":"p1","to":"read_tbl"},
+                          {"from":"read_tbl","to":"END"}]}
+                """);
+
+        assertTrue(subkeyErrors(r).isEmpty(), "认不出的工具归 V1 说，V35 一律沉默：" + r.getErrors());
+        assertTrue(r.toFeedback().contains("tbl_ghost"),
+                "阳性对照：这条 DSL 确实坏，只是归别人说 —— 若这里也是空，"
+                        + "上面那句「V35 沉默」就可能是整条规则没跑（假绿）：" + r.toFeedback());
+    }
+
+    /**
+     * 判据只看<b>第一段</b>子键：下标段与中文键都不该被误判
+     *
+     * <p>{@code {{$.create_out.warnings[0]}}} 判的是 {@code warnings} 在不在（下标越界是运行期的另一件事，
+     * 混在一起报会把人引向错的修法）；{@code 改表须知} 是 {@code datamodel_structure} 真有的中文键，
+     * 用来钉住正则的字符类没把非 ASCII 挡在外面。
+     */
+    @Test
+    void validate_toolArgSubkeyIndexSegmentAndChineseKey_passed() throws Exception {
+        stubSubkeyStage();
+        AgentValidateResult r = validate(subkeyStageDsl(
+                "{\"w\":\"{{$.create_out.warnings[0]}}\",\"c\":\"{{$.create_out.改表须知}}\","
+                        + "\"n\":\"{{$.create_out.tableName}}\"}"));
+
+        assertTrue(subkeyErrors(r).isEmpty(), "三个都是已登记的键，V35 该闭嘴：" + r.getErrors());
+        assertTrue(r.isPassed(), r.toFeedback());
     }
 
 }

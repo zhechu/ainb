@@ -178,12 +178,23 @@ public class FormDesignRuntimeController {
     public CommonResult<Object> getPlainField(@PathVariable("code") String code,
                                               @RequestParam("id") String id,
                                               @RequestParam("field") String field) {
-        // ⚠️ 用 update 而不是 query：列表页只要 query 就能看（看到的是掩码），
-        // 而看明文是为了修改，门槛应当与「能改这条数据」对齐。
+        // ⚠️ 两道门，缺一不可，而且顺序是有意的：
         //
-        // 独立权限点（infra:form-data:view-plain）与审计日志本轮未做，
-        // 接入后应当在这里补上 —— 在那之前，凡是能编辑该表单数据的人都看得到明文。
+        // 1) update —— 列表页只要 query 就能看（看到的是掩码），而看明文是为了修改，
+        //    门槛应当与「能改这条数据」对齐；
+        // 2) view-plain —— 单独的授权动作。只有 update 的话，「能改」与「能看明文」
+        //    被焊死成一件事，而真实组织里它们往往不是同一批人
+        //    （客服能改联系方式，明文号码只给风控主管）。
+        //
+        // 第 2 道是纯收紧：它不给任何人新增能力，只把原来隐含在 update 里的能力拆出来。
+        // 超管走 *:*:* 通配，两道都自动通过。
+        //
+        // 🔴 view-plain 是 BUSINESS_VERB 档、不塌缩，所以「资源行不存在」在这里
+        //    仍然等于拒绝（不像塌缩后的串会回落到身份行的 default_effect）。
+        //    本次改动之前首次发布的表单没有这一行，它们的「查看明文」会被前端隐藏 ——
+        //    这是有意的 fail-closed，不是回归。详见 FormDesignServiceImpl#buildMenuConfig
         checkPermission(code, "update");
+        checkPermission(code, "view-plain");
         return success(runtimeService.getPlainFieldValue(code, id, field));
     }
 

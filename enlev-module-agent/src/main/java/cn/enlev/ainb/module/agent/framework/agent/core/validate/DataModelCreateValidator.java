@@ -207,6 +207,7 @@ public class DataModelCreateValidator {
             }
 
             validateColumnType(column, name, constraints, allowedTypes, result);
+            validateFlowWritebackColumn(column, name, constraints, result);
             validateSilentRewrites(column, name, result);
         }
     }
@@ -241,6 +242,103 @@ public class DataModelCreateValidator {
                 result.addError("字段 %s 的 DECIMAL 精度不合法：scale(%d) 必须小于 length(%d)。"
                         + "金额一般用 length=12、scale=2", name, scale, length);
             }
+        }
+    }
+
+    // ==================== 流程回写列的类型（B18） ====================
+
+    /**
+     * 一批列里的流程回写列，类型必须与「平台往里写什么」对得上
+     *
+     * <p>改表校验器复用本方法（只喂它<b>新增与改了类型</b>的那些列，理由写在那边），
+     * 故这里是 static、且不自己取约束 —— 两个调用方各自已经取过一份，不该取两次。
+     */
+    public static void validateFlowWritebackColumns(List<DataModelSaveReqDTO.ColumnDTO> columns,
+                                                    DataModelApi.TableConstraintsRespDTO constraints,
+                                                    AgentValidateResult result) {
+        if (CollUtil.isEmpty(columns)) {
+            return;
+        }
+        for (DataModelSaveReqDTO.ColumnDTO column : columns) {
+            if (column == null) {
+                continue;
+            }
+            validateFlowWritebackColumn(column, StrUtil.trimToEmpty(column.getColumnName()),
+                    constraints, result);
+        }
+    }
+
+    /**
+     * 平台保留的那两列（{@code process_instance_id} / {@code process_status}），类型与长度都要合格
+     *
+     * <h3>🔴 复现的事故（第 6 轮实录，2026-10-18，方案 §10.13）</h3>
+     * 用户说「这张表后面要挂审批流并按样品类型分流」，模型建表时<b>自己</b>补了两列：
+     * {@code process_instance_id STRING(64)}（对）与 {@code process_status STRING(32)}（错 ——
+     * 平台往里写的是 {@code BpmProcessInstanceStatusEnum} 的状态码，整数）。
+     * 建表成功、表单发布成功、列表能查能录，一路绿灯；到要挂审批流那一刻，
+     * BPM 的「在线表单」下拉把这张表单标成<b>不可用</b>，理由是
+     * 「主表(biz_lab_sample_reg)的 process_status 列类型为 VARCHAR，需改为整数型」。
+     * 而唯一的补齐入口（数据模型页「快速添加 → 流程字段」）只按<b>列名</b>判存在，
+     * 报一句「相关字段已存在，无需重复添加」就收手 —— 用户被留在死路上，除了手写 ALTER 没有出路。
+     *
+     * <h3>为什么拦在建表参数这一侧，而不是等挂流程时再说</h3>
+     * 类型错本身不违反任何 DDL 规则，后端建表校验<b>永远不会</b>拦它；它毁掉的是<b>之后</b>的一步，
+     * 而那一步的报错离根因隔了整个「建表 → 存草稿 → 发布 → 建流程模型」四段路。
+     * 建表又是不可逆的（DDL 回滚不掉），发现得晚就只能改表。
+     * 本校验器的定位正是「后端不报错、但建出来的不是你要的」那一类（见类注释），
+     * 这条是同类里代价最大的一个：它不报错，只是让一个功能<b>永久</b>不可用。
+     *
+     * <h3>⚠️ 判据一律从 {@code constraints.getFlowColumns()} 读，这里一个字面量都不写</h3>
+     * 列名、合格类型、最小长度三样都在 infra 那一份里（{@code DataModelApiImpl#getTableConstraints}），
+     * 而它又是从就绪校验（{@code FormDesignApiImpl#resolveUnavailableReason} 第 6/7 条）的常量推出来的。
+     * 在这里抄一份的后果不是编译错误，是两边各自漂移 —— B17 记的就是两份类型词表漂移的代价。
+     * 名单读不到（null / 空）时<b>整条沉默</b>：判据缺了一半还去报 error，
+     * 报出来的是「类型不合格」却给不出「该改成什么」，模型改不动，白烧一轮。
+     *
+     * <h3>⚠️ 三处沉默条件</h3>
+     * <ul>
+     *   <li><b>列名空</b>：归 {@link #validateColumns} 那条「存在没有字段名的列」说，本条不叠。</li>
+     *   <li><b>类型空</b>：归 {@link #validateColumnType} 的「缺少类型」说，同上。</li>
+     *   <li><b>STRING 没写长度</b>：后端会静默补 {@code stringDefaultLength}（255），
+     *       比 64 大，故不报 —— 与 infra 就绪校验里 {@code resolveColumnLength} 拿不到长度就放行同口径。
+     *       那条静默改写本身由 {@link #validateSilentRewrites} 负责说出来。</li>
+     * </ul>
+     */
+    private static void validateFlowWritebackColumn(DataModelSaveReqDTO.ColumnDTO column, String name,
+                                                    DataModelApi.TableConstraintsRespDTO constraints,
+                                                    AgentValidateResult result) {
+        List<DataModelApi.FlowColumnConstraint> flowColumns =
+                constraints == null ? null : constraints.getFlowColumns();
+        if (CollUtil.isEmpty(flowColumns) || name.isEmpty()) {
+            return;
+        }
+        DataModelApi.FlowColumnConstraint constraint = flowColumns.stream()
+                .filter(item -> item != null && name.equalsIgnoreCase(StrUtil.trimToEmpty(item.getColumnName())))
+                .findFirst().orElse(null);
+        if (constraint == null || CollUtil.isEmpty(constraint.getAllowedTypes())) {
+            return;
+        }
+        String type = StrUtil.trimToEmpty(column.getColumnType()).toUpperCase(Locale.ROOT);
+        if (type.isEmpty()) {
+            return;
+        }
+        Integer minLength = constraint.getMinLength();
+        boolean typeOk = constraint.getAllowedTypes().stream().anyMatch(type::equalsIgnoreCase);
+        if (!typeOk) {
+            result.addError("字段 %s 是平台保留的流程回写列，类型 %s 不合格：只能是 %s%s。"
+                            + "🔴 类型不对<b>不会报错</b> —— 建表、存表单草稿、发布全都会成功，"
+                            + "直到要把这张表挂上审批流时才被拒（【流程模型】的表单设计那一步"
+                            + "会把这张表单标成「不可用」），而建表不可逆，事后只能手写 ALTER 改类型",
+                    name, column.getColumnType(), String.join("/", constraint.getAllowedTypes()),
+                    minLength == null ? "" : "，且长度不小于 " + minLength);
+            return;
+        }
+        // 类型对了才谈长度：类型本身就错时再说一句长度，等于同一个根因报两遍
+        Integer length = column.getLength();
+        if (minLength != null && length != null && length < minLength) {
+            result.addError("字段 %s 是平台保留的流程回写列，长度 %d 不够：须不小于 %d，"
+                            + "否则平台写入的值会被截断",
+                    name, length, minLength);
         }
     }
 

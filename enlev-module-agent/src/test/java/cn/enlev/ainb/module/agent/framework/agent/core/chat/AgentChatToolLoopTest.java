@@ -2,12 +2,15 @@ package cn.enlev.ainb.module.agent.framework.agent.core.chat;
 
 import cn.enlev.ainb.framework.common.exception.ServiceException;
 import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
+import cn.enlev.ainb.module.agent.dal.dataobject.tooldef.AgentToolDefDO;
 import cn.enlev.ainb.module.agent.framework.agent.config.AgentLoopProperties;
 import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentExecutionContext;
 import cn.enlev.ainb.module.agent.framework.agent.core.loop.AgentLoopPrompt;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolExecutor;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
+import cn.enlev.ainb.module.agent.service.tooldef.AgentToolDefService;
 import cn.enlev.ainb.module.agent.service.usage.AgentUsageLogService;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
 import cn.enlev.ainb.module.ai.api.model.dto.AiChatReqDTO;
@@ -19,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +30,7 @@ import java.util.Map;
 
 import static cn.enlev.ainb.module.agent.enums.ErrorCodeConstants.AGENT_CHAT_TOOL_LOOP_NOT_CONVERGED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,15 +49,16 @@ import static org.mockito.Mockito.when;
  *
  * <h3>钉死什么</h3>
  * 聊天工具循环是「选中带只读工具的 Agent 对话时，先查清现状再回答」的核心。它的全部风险都在<b>协议路由</b>与
- * <b>只读铁律</b>上，故这里把六件事各钉一刀：
+ * <b>只读铁律</b>上，故这里把七件事各钉一刀：
  * <ol>
  *   <li>① 直接 answer：返回文本、记一条 TOOL_LOOP 计量、<b>不调任何工具</b>；persona/modelId 进请求</li>
  *   <li>② tool_calls→act→answer：只读工具经 {@link AgentToolExecutor} 真执行、进度回调上浮「正在调查：…」</li>
- *   <li>③ 写工具（<b>声明</b>风险级 {@code getDeclaredRisk().isRequireConfirm()==true}）：<b>绝不执行</b>，回灌拒绝让循环继续（运行期第二道只读闸）；
+ *   <li>③ 写工具（<b>声明</b>风险级，B2 之后即 {@code ToolView#declaredRequireConfirm()}）：<b>绝不执行</b>，回灌拒绝让循环继续（运行期第二道只读闸）；
  *       ③-b 被 {@code agent_tool_override} 压成只读的写工具照样拦（D11）</li>
- *   <li>④ 未登记工具（registry 查不到）：<b>绝不执行</b>，回灌「工具不存在」</li>
+ *   <li>④ 未登记工具（两类目录都查不到）：<b>绝不执行</b>，回灌「工具不存在」</li>
  *   <li>⑤ 到 maxSteps 仍吐 tool_calls：fail-close 抛 {@code AGENT_CHAT_TOOL_LOOP_NOT_CONVERGED}（不静默截断）</li>
  *   <li>⑥ 连续输出无法解析的 JSON 超过 maxParseRetries：同样 fail-close 抛错（不无限打转）</li>
+ *   <li>⑦ 自定义工具（{@code agent_tool_def}）：只读的真能执行、写工具照样拒、且结果<b>必被截断</b>（B2）</li>
  * </ol>
  *
  * <p>纯 mock：{@code aiModelApi.chat} 喂<b>写死的干净 JSON</b>（平台无原生 function-calling，协议靠 JSON 约定），
@@ -72,6 +78,14 @@ class AgentChatToolLoopTest extends BaseMockitoUnitTest {
     private AgentToolExecutor toolExecutor;
     @Mock
     private AgentToolRegistry toolRegistry;
+    /**
+     * 自定义工具目录（B2）。绝大多数用例不桩它 —— 未桩的 mock 返回 null，
+     * {@code AgentToolCatalog#customRows()} 据此当成「本租户没有自定义工具」，
+     * 于是既有那些 {@code when(toolRegistry.get(...))} 的桩<b>一行都不用改</b>：
+     * 目录内部先查 registry、命中就返回，压根走不到这一侧。
+     */
+    @Mock
+    private AgentToolDefService toolDefService;
     @Mock
     private AgentLoopPrompt loopPrompt;
     @Mock
@@ -83,6 +97,15 @@ class AgentChatToolLoopTest extends BaseMockitoUnitTest {
 
     @BeforeEach
     void setUp() {
+        // 🔴 用<b>真实</b>的 AgentToolCatalog（只把它的两个依赖换成 mock），而不是 mock 掉目录本身（B2）。
+        //    这样本类既有的 {@code when(toolRegistry.get("ro_tool")).thenReturn(roDef)} 一类桩
+        //    全部照旧生效 —— 目录只是把它们转了一道手。若改成 mock 目录，
+        //    十几处桩就得逐个改写成 {@code when(toolCatalog.resolve(...))} 返回一个 record，
+        //    而 record 不能 mock，只能手搓十四个字段：改动量大不说，
+        //    更糟的是<b>再也没人在测「registry 命中之后各道闸读的是哪一格」</b>——
+        //    那恰恰是本类②③④三档（写工具 / 降险 / 不存在）真正要钉的东西。
+        ReflectionTestUtils.setField(toolLoop, "toolCatalog",
+                new AgentToolCatalog(toolRegistry, toolDefService));
         // 每个用例都会进 run() → 第一步就渲染 system prompt，故此 stub 必被使用（非 lenient 也不会误报）
         when(loopPrompt.buildSystemPrompt(any(), anyInt())).thenReturn("SYS_BASE");
     }
@@ -120,7 +143,8 @@ class AgentChatToolLoopTest extends BaseMockitoUnitTest {
      */
     private AgentToolRegistry.ToolDefinition writeDefDowngradedByOverride() {
         AgentToolRegistry.ToolDefinition def = mock(AgentToolRegistry.ToolDefinition.class);
-        // lenient：这两个生效值<b>刻意桩上、却断言其从未被读</b>，而 STRICT_STUBS 会把「桩了没用」判成失败
+        // 这两个生效值桩如今<b>会被真读到</b>（AgentToolCatalog 的 ToolView 两格都装），
+        // 留 lenient() 只是为了让它们读不到时也不报 STRICT_STUBS —— 判据本身仍只认下面那行声明值
         lenient().when(def.isRequireConfirm()).thenReturn(false);
         lenient().when(def.getRisk()).thenReturn(RiskLevel.READ_ONLY);
         when(def.getDeclaredRisk()).thenReturn(RiskLevel.IRREVERSIBLE);
@@ -249,10 +273,16 @@ class AgentChatToolLoopTest extends BaseMockitoUnitTest {
 
         assertEquals("改用只读工具", answer);
         verify(toolExecutor, never()).execute(any(), any(), any());
-        // 🔴 只断言「没执行」还不够：碰巧没执行（比如不在 allowed 列表里被另一道判据挡了）
-        //    与「因为读的是声明值才没执行」是两回事，后者才是这条红线保证的性质
-        verify(downgraded, never()).getRisk();
-        verify(downgraded, never()).isRequireConfirm();
+        // 🔴 为什么这里不再断言 verify(downgraded, never()).getRisk()（B2 之前是有的）：
+        //    闸现在隔着 AgentToolCatalog 读工具，而 catalog 的 ToolView 是<b>视图对象</b>，
+        //    同时供配置页的「生效值快照」端点使用，故它必然把 declared 与 effective 两格都读出来。
+        //    红线因此从「校验路径上禁止调用 getRisk()」变成「闸只读 ToolView#declaredRisk()」，
+        //    在 mock 层面已经表达不出来了。取而代之的钉法是这两条：
+        //    ① 本用例自己就是变异探针 —— allowed 列表里<b>有</b> datamodel_create，
+        //       所以「没执行」只可能是风险闸拦的；把闸改成 def.requireConfirm()（生效值），
+        //       生效 READ_ONLY 会让它落到 toolExecutor.execute，上面那行立刻变红；
+        //    ② AgentToolCatalogTest 钉住 catalog 不把两格混成一格
+        //       （declared=IRREVERSIBLE / effective=READ_ONLY 时 declaredRequireConfirm 仍为 true）。
     }
 
     // ==================== ④ 未登记工具：绝不执行 ====================
@@ -308,6 +338,121 @@ class AgentChatToolLoopTest extends BaseMockitoUnitTest {
         assertEquals(AGENT_CHAT_TOOL_LOOP_NOT_CONVERGED.getCode(), ex.getCode());
         // 格式问题不推进 step、也不该执行任何工具
         verify(toolExecutor, never()).execute(any(), any(), any());
+    }
+
+    // ==================== ⑦ 自定义工具（agent_tool_def，B2）====================
+
+    /**
+     * 🔴 这一节钉的是「第二类工具在<b>运行期</b>这道闸上的处置」。
+     *
+     * <p>B2 之前本类拿到自定义工具键会走 {@code def == null} 那一支，回灌「该工具不存在」——
+     * 而 {@code AgentToolExecutor} 其实执行得了它。表现是：管理员登记好工具、绑到 Agent、
+     * 发布成功、聊天里模型也确实点了它，然后模型收到一句「该工具不存在」，
+     * 于是它开始向用户解释「系统里没有这个工具」。<b>配置全对、界面全绿、结果是编的</b>。
+     *
+     * <p>三件事各钉一刀：只读的<b>真能执行</b>、写工具<b>照样拒</b>（不因「是自定义的」而放宽）、
+     * 结果<b>必被截断</b>（自定义工具拿不到 {@code truncateResult=false} 那个白名单待遇）。
+     */
+    private void customTool(String key, String riskLevel) {
+        AgentToolDefDO row = new AgentToolDefDO();
+        row.setToolKey(key);
+        row.setSource("DATA_INTERFACE");
+        row.setRiskLevel(riskLevel);
+        row.setEnabled(true);
+        row.setDisplayName("销售日报");
+        // registry 查不到它（unstubbed → null），catalog 必然回落到自定义目录 —— 这正是要走的那条路
+        when(toolDefService.getToolDefListIncludingDisabled()).thenReturn(List.of(row));
+    }
+
+    /** 第 N 次 chat 请求里那条回灌工具结果的 user 消息（没有则 null） */
+    private static String observationOf(ArgumentCaptor<AiChatReqDTO> captor, int callIndex) {
+        return captor.getAllValues().get(callIndex).getMessages().stream()
+                .filter(m -> "user".equals(m.getRole()) && m.getContent().contains("工具执行结果"))
+                .map(AiChatReqDTO.Message::getContent)
+                .findFirst().orElse(null);
+    }
+
+    @Test
+    @DisplayName("⑦-a 🔴 自定义只读工具：真被执行，结果回灌进下一轮（此前回灌的是「该工具不存在」）")
+    void run_customReadOnlyTool_executed() {
+        when(aiModelApi.chat(any()))
+                .thenReturn(resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"sales_daily_report\",\"params\":{\"day\":\"2026-10-01\"}}]}"))
+                .thenReturn(resp("{\"type\":\"answer\",\"text\":\"当天销售额 12 万\"}"));
+        customTool("sales_daily_report", "READ_ONLY");
+        when(toolExecutor.execute(any(), eq("sales_daily_report"), any())).thenReturn(Map.of("amount", 120000));
+
+        List<String> progress = new ArrayList<>();
+        String answer = toolLoop.run(context, "10 月 1 日销售额多少", List.of("sales_daily_report"),
+                null, null, 100L, progress::add);
+
+        assertEquals("当天销售额 12 万", answer);
+        verify(toolExecutor).execute(any(), eq("sales_daily_report"), any());
+        assertEquals(List.of("正在调查：sales_daily_report"), progress);
+
+        // 🔴 结果必须真进了下一轮的上下文，而不只是「调用了执行器」：
+        //    调了但没回灌，模型照样只能凭空编一个数字 —— 那和 B2 之前的病症一模一样，
+        //    只是从「说不存在」变成「说不知道」
+        ArgumentCaptor<AiChatReqDTO> rounds = ArgumentCaptor.forClass(AiChatReqDTO.class);
+        verify(aiModelApi, times(2)).chat(rounds.capture());
+        String observation = observationOf(rounds, 1);
+        assertNotNull(observation, "第二轮必须带上工具执行结果那条 user 消息");
+        assertTrue(observation.contains("120000"), "结果正文要回灌给模型，实际：" + observation);
+        assertTrue(observation.contains("tool_observation"),
+                "🔴 工具结果是污点源，必须各自包成数据段（B2-3）。实际：" + observation);
+    }
+
+    @Test
+    @DisplayName("⑦-b 🔴 自定义写工具：照样拒，绝不因「是用户自己登记的」而放宽只读铁律")
+    void run_customWriteTool_notExecuted() {
+        when(aiModelApi.chat(any()))
+                .thenReturn(resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"sales_reset\",\"params\":{}}]}"))
+                .thenReturn(resp("{\"type\":\"answer\",\"text\":\"这个操作我不能替你做\"}"));
+        customTool("sales_reset", "IRREVERSIBLE");
+
+        String answer = toolLoop.run(context, "把销售数据清零", List.of("sales_reset"),
+                null, null, 100L, p -> {
+                });
+
+        assertEquals("这个操作我不能替你做", answer);
+        verify(toolExecutor, never()).execute(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("⑦-c 🔴 risk_level 漏填的自定义工具：按 HIGH 兜 ⟹ 拒执行（宁可多说风险）")
+    void run_customToolWithBlankRisk_notExecuted() {
+        when(aiModelApi.chat(any()))
+                .thenReturn(resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"risk_missing\",\"params\":{}}]}"))
+                .thenReturn(resp("{\"type\":\"answer\",\"text\":\"查不了\"}"));
+        customTool("risk_missing", null);
+
+        toolLoop.run(context, "x", List.of("risk_missing"), null, null, 100L, p -> {
+        });
+
+        verify(toolExecutor, never()).execute(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("⑦-d 🔴 自定义工具的结果必被截断：truncateResult=false 是代码里的白名单，数据接口拿不到")
+    void run_customReadOnlyTool_resultIsTruncated() {
+        loopProperties.setToolResultMaxChars(50);
+        when(aiModelApi.chat(any()))
+                .thenReturn(resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"sales_daily_report\",\"params\":{}}]}"))
+                .thenReturn(resp("{\"type\":\"answer\",\"text\":\"数据太多\"}"));
+        customTool("sales_daily_report", "READ_ONLY");
+        // 数据接口回多大平台无从静态断言 —— 这正是它不能进白名单的理由，故这里刻意造一个超长的
+        when(toolExecutor.execute(any(), eq("sales_daily_report"), any()))
+                .thenReturn(Map.of("rows", "x".repeat(500)));
+
+        toolLoop.run(context, "x", List.of("sales_daily_report"), null, null, 100L, p -> {
+        });
+
+        ArgumentCaptor<AiChatReqDTO> rounds = ArgumentCaptor.forClass(AiChatReqDTO.class);
+        verify(aiModelApi, times(2)).chat(rounds.capture());
+        String observation = observationOf(rounds, 1);
+        assertNotNull(observation);
+        assertTrue(observation.contains("已截断"),
+                "🔴 白名单待遇（不截断）只给代码里 @AgentTool(truncateResult=false) 声明过的工具。实际：" + observation);
+        assertFalse(observation.contains("x".repeat(500)), "原文不该整段进上下文，实际：" + observation);
     }
 
 }

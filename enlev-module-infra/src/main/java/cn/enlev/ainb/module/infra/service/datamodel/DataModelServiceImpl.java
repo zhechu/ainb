@@ -133,6 +133,12 @@ public class DataModelServiceImpl implements DataModelService {
         }
 
         // 3. 登记模型
+        // 🔴 模型名称在设计页保存时是必填（SaveReqVO 上 @NotEmpty），但 API / 智能体路径
+        //    不跑 Bean Validation，空名称能落库 —— 结果是建出一张「设计页永远存不下去」的
+        //    半成品模型（补流程字段、改任何列都会被拦）。缺省时取表描述兜住，两者都是给人看的名字。
+        if (StrUtil.isBlank(createReqVO.getModelName())) {
+            createReqVO.setModelName(createReqVO.getTableComment());
+        }
         DataModelDO dataModel = BeanUtils.toBean(createReqVO, DataModelDO.class);
         // 列的业务元数据（字典/关联）不落物理表，单独存 —— 注意要用「注入前」的业务列，
         // 系统列不会有这些语义

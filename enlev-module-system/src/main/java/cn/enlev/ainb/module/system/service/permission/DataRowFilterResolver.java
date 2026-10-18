@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.common.biz.bpm.BpmParticipantCommonApi;
 import cn.enlev.ainb.framework.common.biz.system.permission.dto.DataRowFilterRespDTO;
+import cn.enlev.ainb.framework.common.enums.CommonStatusEnum;
 import cn.enlev.ainb.framework.datapermission.core.annotation.DataPermission;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.GrantDO;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.RecordShareDO;
@@ -13,6 +14,7 @@ import cn.enlev.ainb.module.system.dal.mysql.permission.GrantMapper;
 import cn.enlev.ainb.module.system.dal.mysql.permission.ResourceMapper;
 import cn.enlev.ainb.module.system.dal.mysql.permission.RuleMapper;
 import cn.enlev.ainb.module.system.framework.permission.core.dataset.DatasetResourceNaming;
+import cn.enlev.ainb.module.system.framework.permission.core.rule.BuiltInVariableProvider;
 import cn.enlev.ainb.module.system.framework.permission.core.rule.ConditionNode;
 import cn.enlev.ainb.module.system.framework.permission.core.rule.ConditionTreeEvaluator;
 import cn.enlev.ainb.module.system.framework.permission.core.rule.RuleVariableProvider;
@@ -218,11 +220,22 @@ public class DataRowFilterResolver {
         // 6. 逐条求值并按效果分组
         //
         // ⚠️ 这个循环里「求值失败」的处理是有讲究的，别改成 continue ——
-        // 详见下面 handleUnevaluableRule 的注释。一句话：跳过等于把
-        // 「规则配错了」变成「不过滤」，而那比不配规则还宽
-        Map<String, Object> variables = buildVariables(userId);
+        // 详见下面 DENY / ALLOW 两个分支各自的注释。一句话：跳过等于把
+        // 「规则配错了」变成「不过滤」，而那比不配规则还宽。
+        // （「规则被停用」是另一回事，它就该 continue，理由见那里）
+        Map<String, Object> variables;
+        try {
+            variables = buildVariables(userId, subjects);
+        } catch (Exception e) {
+            // 变量算不出来就往下走的话，引用了它的条件会被求值器静默丢掉，
+            // 结果是过滤变宽而不是变窄。与上面「取主体闭包失败」同一处置
+            log.error("[resolve][构建规则变量失败 userId={}，表({})按全拒处理]", userId, tableName, e);
+            return DataRowFilterRespDTO.denyAll();
+        }
         List<ConditionTreeEvaluator.SqlFragment> allow = new ArrayList<>();
         List<ConditionTreeEvaluator.SqlFragment> deny = new ArrayList<>();
+        // 本次因「规则已停用」而跳过的授权条数。只用于最后那条告警，见 combine 之后
+        int disabledSkipped = 0;
         for (GrantDO grant : matched) {
             // 没绑规则的授权：表达「无行限制」（ALLOW）或「整表拒绝」（DENY），不需要求值
             //
@@ -244,6 +257,33 @@ public class DataRowFilterResolver {
                 log.error("[resolve][授权 {} 指向的规则 {} 不存在，表({})按全拒处理]",
                         grant.getId(), grant.getRuleId(), tableName);
                 return DataRowFilterRespDTO.denyAll();
+            }
+            // 规则已停用：这条授权在本次判定里不参与。
+            //
+            // 🔴 这里是 continue（放行），而下面「求不出条件」是恒假/全拒 —— 两种看起来
+            //    同类的失败被刻意区别对待，别把它们统一掉。区别在于「谁的决定」：
+            //      · 求不出条件 = 事故（槽位没配、params 缺字段）。此时我们【不知道】
+            //        管理员想挡住哪些行，猜错就是越权，所以一律往紧里落。
+            //      · 停用 = 管理员在界面上亲手按下的开关，语义就是「这条规则别生效了」。
+            //        此时往紧里落不是安全，是把开关的含义反过来：
+            //        停用一条 DENY 规则本该解除禁令，结果变成整表不可见 ——
+            //        而且内置规则只能停用不能删（RULE_BUILT_IN_UNDELETABLE），
+            //        一旦落恒假，管理员就再没有任何办法把它关掉。
+            //
+            // 这也与本方法既有口径一致：数据集资源停用时 selectListByDatasetTable
+            // 直接查不出来（ResourceMapper:126 带 status=ENABLE），结果是整表不过滤；
+            // 授权配置页的规则下拉同样只列启用规则（RuleAdminController#getSimpleRuleList）。
+            // 前端删除规则的确认文案说的也是这个语义：「引用它的授权行将失去行过滤效果」。
+            //
+            // ⚠️ 代价要说清楚：若停用的是该表上【唯一】的 ALLOW 规则，allow 与 deny
+            //    会同时为空 → combine 返回 pass() → 整表不过滤。这是上面那套语义的
+            //    必然推论，不是漏洞，但它确实会让可见范围变宽且界面无感，
+            //    所以 combine 之后专门补了一条 WARN 把这种情况喊出来
+            if (CommonStatusEnum.isDisable(rule.getStatus())) {
+                disabledSkipped++;
+                log.warn("[resolve][规则 {}({}) 已停用，授权 {} 在表({})上不参与行过滤]",
+                        rule.getId(), rule.getName(), grant.getId(), tableName);
+                continue;
             }
             // 用授权行自己的 resourceId 解析槽位：一张物理表可能被多张表单绑定，
             // 槽位映射按资源存，取错资源拿到的是另一张表单的列名
@@ -283,7 +323,15 @@ public class DataRowFilterResolver {
             }
         }
 
-        return combine(allow, deny);
+        DataRowFilterRespDTO result = combine(allow, deny);
+        if (disabledSkipped > 0 && !result.isFiltered()) {
+            // 「停用规则」这条路上唯一会静默放宽的场景：停完之后这张表对这个人
+            // 已经没有任何行级限制了。管理员在界面上只看到开关变灰，看不到这句，
+            // 所以必须落在日志里 —— 否则事后排查「为什么他能看全表」毫无线索
+            log.warn("[resolve][表({}) 用户({}) 跳过了 {} 条停用规则后已无任何行级限制，"
+                    + "当前按整表可见处理]", tableName, userId, disabledSkipped);
+        }
+        return result;
     }
 
     /**
@@ -759,17 +807,28 @@ public class DataRowFilterResolver {
         return node;
     }
 
-    private Map<String, Object> buildVariables(Long userId) {
+    /**
+     * 汇总所有 {@link RuleVariableProvider} 提供的变量
+     *
+     * @param subjects 本次判定用的主体闭包，原样透给提供者复用（见
+     *                 {@link BuiltInVariableProvider#CONTEXT_SUBJECT_KEYS}）
+     * @throws RuntimeException 任一提供者抛异常时原样上抛，由 {@link #resolve} 落成全拒
+     */
+    private Map<String, Object> buildVariables(Long userId, Set<SubjectKey> subjects) {
+        // 🔴 这里【不能】catch 住提供者的异常然后跳过它。
+        //
+        // 跳过的后果不是「少一个变量」那么轻。ConditionTreeEvaluator 对「变量取不到值」的
+        // 处置是丢掉那个条件、且刻意【不】标 unevaluable —— 那本来是为「这个用户没有部门」
+        // 这类正常的数据状况准备的。而 AND 组里少一个条件 = 过滤变宽 = 提权，全程不报错。
+        // 所以异常必须往上冒：与「取主体闭包失败按全拒」是同一个口径，
+        // 异常不该有机会变成越权
+        Map<String, Object> context = new HashMap<>(2);
+        context.put(BuiltInVariableProvider.CONTEXT_SUBJECT_KEYS, subjects);
         Map<String, Object> vars = new LinkedHashMap<>();
         for (RuleVariableProvider provider : variableProviders) {
-            try {
-                Map<String, Object> provided = provider.provide(userId, Map.of());
-                if (provided != null) {
-                    vars.putAll(provided);
-                }
-            } catch (Exception e) {
-                log.warn("[buildVariables][变量提供者 {} 抛异常，跳过]",
-                        provider.getClass().getSimpleName(), e);
+            Map<String, Object> provided = provider.provide(userId, context);
+            if (provided != null) {
+                vars.putAll(provided);
             }
         }
         return vars;

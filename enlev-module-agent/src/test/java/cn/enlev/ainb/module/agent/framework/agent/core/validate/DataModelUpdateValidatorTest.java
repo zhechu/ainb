@@ -43,6 +43,10 @@ public class DataModelUpdateValidatorTest extends BaseMockitoUnitTest {
         constraints.setSystemColumnNames(Arrays.asList(
                 "id", "creator", "create_time", "updater", "update_time",
                 "deleted", "tenant_id", "version"));
+        // 流程回写列（B18）：改表这条只判「新增的」与「类型被改过的」，判据同样从这份约束读
+        constraints.setFlowColumns(Arrays.asList(
+                flowColumn("process_instance_id", List.of("STRING"), 64),
+                flowColumn("process_status", List.of("TINYINT", "INT", "LONG"), null)));
         lenient().when(dataModelApi.getTableConstraints()).thenReturn(constraints);
     }
 
@@ -247,6 +251,63 @@ public class DataModelUpdateValidatorTest extends BaseMockitoUnitTest {
                 "新建后还没改过的记录 version 就是 0，判成缺失会让这类表永远改不了：" + result.toFeedback());
     }
 
+    // ==================== 流程回写列（B18） ====================
+
+    @Test
+    @DisplayName("🔴 新加的 process_status 建成 STRING 要拦 —— 类型错不报错，只会让这张表永远挂不上审批流")
+    public void testNewProcessStatusAsStringRejected() {
+        DataModelStructureRespDTO current = structure("biz_a", "id", "order_no");
+        DataModelSaveReqDTO reqDTO = request(1L, "biz_a", "id", "order_no", "process_status");
+        setType(reqDTO, "process_status", "STRING");
+
+        AgentValidateResult result = validator.validate(reqDTO, current);
+        assertFalse(result.isPassed(), result.toFeedback());
+        String feedback = result.toFeedback();
+        assertTrue(feedback.contains("process_status"), "要点名是哪一列：" + feedback);
+        assertTrue(feedback.contains("TINYINT"), "要给出合格类型：" + feedback);
+        assertTrue(feedback.contains("审批流"), "要说清楚毁掉的是之后哪一步：" + feedback);
+    }
+
+    @Test
+    @DisplayName("🔴 本来就是 varchar 的 process_status，原样带过去不判 —— 否则这张表连无关的改动都做不了")
+    public void testUntouchedBadFlowColumnIsSilent() {
+        // 改表是全量同步语义：类型没动，这一列也照样要出现在提交里
+        DataModelStructureRespDTO current = structure("biz_a", "id", "order_no", "process_status");
+        setType(current, "process_status", "STRING");
+        DataModelSaveReqDTO reqDTO = request(1L, "biz_a", "id", "order_no", "process_status");
+        setType(reqDTO, "process_status", "STRING");
+
+        AgentValidateResult result = validator.validate(reqDTO, current);
+        assertTrue(result.isPassed(),
+                "这张表已经错了，但 AI 至少还得能改它别的字段；把类型改过来是「本次改动」，不是「顺带审判」："
+                        + result.toFeedback());
+    }
+
+    @Test
+    @DisplayName("把 process_status 的类型改成整数 = 在修它，必须放行")
+    public void testFlowColumnTypeFixedPasses() {
+        DataModelStructureRespDTO current = structure("biz_a", "id", "process_status");
+        setType(current, "process_status", "STRING");
+        DataModelSaveReqDTO reqDTO = request(1L, "biz_a", "id", "process_status");
+        setType(reqDTO, "process_status", "INT");
+
+        AgentValidateResult result = validator.validate(reqDTO, current);
+        assertTrue(result.isPassed(), result.toFeedback());
+    }
+
+    @Test
+    @DisplayName("新加的 process_instance_id 长度不够要拦 —— 值会被截断，流程实例就对不上了")
+    public void testNewProcessInstanceIdTooShortRejected() {
+        DataModelStructureRespDTO current = structure("biz_a", "id");
+        DataModelSaveReqDTO reqDTO = request(1L, "biz_a", "id", "process_instance_id");
+        setType(reqDTO, "process_instance_id", "STRING");
+        reqDTO.getColumns().get(1).setLength(32);
+
+        AgentValidateResult result = validator.validate(reqDTO, current);
+        assertFalse(result.isPassed(), result.toFeedback());
+        assertTrue(result.toFeedback().contains("64"), "要说出下限是多少：" + result.toFeedback());
+    }
+
     // ==================== 造数据 ====================
 
     private DataModelStructureRespDTO structure(String tableName, String... columnNames) {
@@ -279,6 +340,28 @@ public class DataModelUpdateValidatorTest extends BaseMockitoUnitTest {
         }
         dto.setColumns(columns);
         return dto;
+    }
+
+    /** 改表侧的「类型」只有流程回写列那一条规则要判，所以这里按需单点设值，不把造数据搞成两张类型表 */
+    private static void setType(DataModelStructureRespDTO structure, String columnName, String type) {
+        structure.getColumns().stream()
+                .filter(column -> columnName.equals(column.getColumnName()))
+                .forEach(column -> column.setColumnType(type));
+    }
+
+    private static void setType(DataModelSaveReqDTO reqDTO, String columnName, String type) {
+        reqDTO.getColumns().stream()
+                .filter(column -> columnName.equals(column.getColumnName()))
+                .forEach(column -> column.setColumnType(type));
+    }
+
+    private static DataModelApi.FlowColumnConstraint flowColumn(String name, List<String> allowedTypes,
+                                                                Integer minLength) {
+        DataModelApi.FlowColumnConstraint constraint = new DataModelApi.FlowColumnConstraint();
+        constraint.setColumnName(name);
+        constraint.setAllowedTypes(allowedTypes);
+        constraint.setMinLength(minLength);
+        return constraint;
     }
 
 }

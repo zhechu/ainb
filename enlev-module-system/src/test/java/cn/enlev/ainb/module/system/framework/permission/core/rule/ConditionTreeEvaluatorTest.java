@@ -97,6 +97,30 @@ public class ConditionTreeEvaluatorTest extends BaseDbUnitTest {
         assertEquals("1=0", result.sql(), "IN 空集合应该返回 1=0（永远为假）");
     }
 
+    /**
+     * 🔴 NOT_IN 空集合是 1=1，与上一条方向相反，这是对的，别「统一」掉
+     *
+     * <p>「用户一个角色都没有」时，{@code 角色 NOT_IN (空)} 本该不排除任何角色 ——
+     * SQL 三值逻辑下 {@code x NOT IN ()} 就是真。把它改成 1=0 的话，
+     * 一个没有任何角色的用户会在所有「排除某些角色」的规则下看不到任何数据，
+     * 而那恰恰是最该被这类规则放过去的人。
+     *
+     * <p>之所以要专门钉住：{@code :currentRoleIds} 曾经恒为空集合
+     * （{@code BuiltInVariableProvider} 里写死 {@code Set.of()}），
+     * 于是这条分支是唯一会被走到的那条，改它的诱惑很大。
+     */
+    @Test
+    public void testEvaluate_NOT_IN空集合返回1等于1() {
+        insertSlotMapping(1L, "role", "role_id");
+
+        ConditionNode node = ConditionNode.condition("role", "NOT_IN", ":roles");
+        ConditionTreeEvaluator.SqlFragment result = evaluator.evaluate(node, 1L,
+                Map.of("roles", List.of()));
+
+        assertEquals("1=1", result.sql(), "NOT_IN 空集合应该返回 1=1（永远为真）");
+        assertTrue(result.params().isEmpty());
+    }
+
     // ============================= ⚠️ 注入用例（v10 S3b 必测）=============================
 
     /**

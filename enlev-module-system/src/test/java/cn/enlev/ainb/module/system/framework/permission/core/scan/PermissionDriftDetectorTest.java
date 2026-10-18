@@ -4,11 +4,13 @@ import cn.enlev.ainb.framework.test.core.ut.BaseDbUnitTest;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.ResourceDO;
 import cn.enlev.ainb.module.system.dal.mysql.permission.ResourceMapper;
 import cn.enlev.ainb.module.system.enums.permission.ResourceTypeEnum;
+import cn.enlev.ainb.module.system.service.permission.GrantDecisionService;
 import cn.enlev.ainb.module.system.service.permission.ResourceServiceImpl;
 import jakarta.annotation.Resource;
 import org.junit.jupiter.api.Test;
 import cn.enlev.ainb.module.system.framework.permission.config.PermissionConfiguration;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.Set;
 
@@ -30,6 +32,9 @@ public class PermissionDriftDetectorTest extends BaseDbUnitTest {
     private PermissionDriftDetector detector;
     @Resource
     private ResourceMapper resourceMapper;
+    /** 只为把 ResourceServiceImpl 装进上下文（它的写方法要驱逐资源链缓存），本类不验驱逐 */
+    @MockitoBean
+    private GrantDecisionService grantDecisionService;
 
     @Test
     public void testDetect_无漂移() {

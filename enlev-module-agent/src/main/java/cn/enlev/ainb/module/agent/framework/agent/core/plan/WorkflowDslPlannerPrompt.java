@@ -362,6 +362,12 @@ public class WorkflowDslPlannerPrompt {
               正确形状：<b>hitl.confirm → condition.rule → 条件边</b>，
               那个 condition.rule 的 var 填 hitl.confirm 的 approveVar（确认节点会把归一化后的布尔值写进这个键），
               用 is_true 命中「同意」那条 target、config.default 填「拒绝」那条。
+            - 🔴 **一个节点最多一条普通出边**。要分叉，别给同一个 from 写两条静态边 ——
+              那会被编译成「并行分叉」，而并行要求各分支收敛到同一个目标，运行期直接抛异常。
+              最坏的是它<b>过得了发布前体检</b>：草稿卡一切正常、发布也成功，
+              用户点「确认并运行」才炸，执行记录 FAILED 且指不出是哪个节点。
+              最常见的一种错法是给 hitl.confirm 画两条出边表示「同意走这边、拒绝走那边」——
+              正确形状见上一条：hitl.confirm 只留<b>一条</b>出边接到 condition.rule，由后者画条件边。
             - 每张图<b>必须</b>：恰有至少一条从 START 出发的边、至少一条指向 END 的边；节点间用边连成 DAG，不要留孤立节点。
             - 写在 parallel.branches / iteration.body 里的节点<b>不要</b>再连进 edges[]，编译器会自己接线。
 
@@ -620,6 +626,10 @@ public class WorkflowDslPlannerPrompt {
      *
      * @param declaredRisk <b>声明</b>风险级。分列与标签都只看它，理由见类注释
      * @param resultArrayKeys 返回值里数组值的键（全部返回分支的并集）。🔴 只在 {@code shapeKnown} 为真时有意义
+     * @param resultKeys 结果对象<b>顶层</b>的键（全部返回分支的并集），供下游写 {@code {{$.变量.子键}}} 时对照。
+     *                   🔴 <b>空列表 = 未登记</b>，不是「不回对象」—— 51 个内置工具目前只登记了一部分，
+     *                   把空列表当断言就会对没登记的工具说一句假话（渲染时单独归一栏，理由见
+     *                   {@code AgentToolFunction#resultKeys()}）。自定义工具一律空：它的结果就是那个数据接口回的东西。
      * @param shapeKnown 形状是否<b>可静态声明</b>。内置工具取自己的声明
      *                   （{@code AgentToolFunction#resultShapeKnown}），自定义工具一律 false ——
      *                   {@code source=DATA_INTERFACE} 的结果就是那个数据接口回的东西，平台无从知道。
@@ -630,7 +640,8 @@ public class WorkflowDslPlannerPrompt {
      */
     private record CatalogTool(String key, String displayName, String description,
                                String paramsSchema, RiskLevel declaredRisk,
-                               List<String> resultArrayKeys, boolean shapeKnown) {
+                               List<String> resultArrayKeys, List<String> resultKeys,
+                               boolean shapeKnown) {
     }
 
     /** 工具目录：内置（按声明风险分列）+ 当前租户可执行的自定义工具 */
@@ -758,6 +769,57 @@ public class WorkflowDslPlannerPrompt {
         sb.append("> 表里只说「有哪些数组」，不说「哪个才是你要的行列表」：")
                 .append("warnings / ddl 这类是诊断信息，别当业务行去遍历。\n");
         sb.append("> 新工具会自动落进对应那一栏（声明写在工具自己的代码里），本表不需要谁去维护。\n\n");
+        appendResultKeys(sb, tools);
+    }
+
+    /**
+     * 「谁回哪些<b>顶层键</b>」的清单：下游节点写 {@code {{$.某变量.子键}}} 时的唯一依据
+     *
+     * <h3>🔴 为什么非印不可：子键写错不报错，只安静地变成空串</h3>
+     * 实测（execution 217 / def 900217）：{@code datamodel_create} 回的是扁平对象
+     * {@code {id, tableName, columnCount, message}}，模型却写了
+     * {@code "id":"{{$.create_out.model.id}}"} —— 它把<b>入参</b>的形状（建表参数确实整块嵌在
+     * {@code args.model} 里）镜像成了<b>出参</b>的形状。{@code .model} 不存在 ⟹
+     * {@code StatePathNavigator} 按设计返回 null（它刻意不抛）⟹ {@code stringify(null)} = {@code ""} ⟹
+     * 下游 {@code datamodel_structure} 抛「id 必须是数字，收到的是：」，冒号后面空的。
+     * 而<b>发布前体检查不出来</b>：{@code PLACEHOLDER_ROOT} 只截取 {@code $.} 后第一个标识符
+     * （{@code create_out}，确实有人写过），{@code .model.id} 整段被丢掉。
+     *
+     * <p>模型会这么猜，是因为那张标量键<b>从来没被印给它们看过</b>：本表此前只渲染数组键，
+     * 而 {@code datamodel_create} 只声明了 {@code warnings}；全文唯一提到建表结果的地方是
+     * 样例3 里一句 {@code {{$.createOut}}}（整个对象塞进 prompt），没有一个样例演示过「取它的 id」。
+     *
+     * <h3>为什么未登记者<b>不逐个列名</b></h3>
+     * 与上面那四栏刻意不同：那四栏每栏的<b>指引不同</b>（点名 / 不点名 / 别用 pickRows / 先打一眼），
+     * 逐栏列名才有意义。本栏只有「已登记」与「没登记」两种，而没登记的有四十多个 ——
+     * 列出来是五百字的噪音，模型真正需要的是一句「没列出来的别猜」。
+     * 而且「没登记」是<b>平台自己的欠账</b>，把它印成一长串工具名等于让模型替平台的未完成事项负责。
+     */
+    private void appendResultKeys(StringBuilder sb, List<CatalogTool> tools) {
+        List<CatalogTool> declared = new ArrayList<>();
+        for (CatalogTool tool : tools) {
+            if (tool.shapeKnown() && !tool.resultKeys().isEmpty()) {
+                declared.add(tool);
+            }
+        }
+
+        sb.append("### 顶层键（下游写 {{$.某变量.子键}} 的唯一依据；同样由代码声明自动渲染，别自己猜）\n\n");
+        for (CatalogTool tool : declared) {
+            sb.append("  ").append(tool.key()).append(" → ")
+                    .append(String.join(" / ", tool.resultKeys())).append('\n');
+        }
+        sb.append("""
+
+                🔴 子键路径写错的后果<b>不是报错，是安静地变成空串</b>：路径里任一段不存在，引擎按设计返回 null \
+                再转成 ""，下游工具于是收到一个空值（实测那句「id 必须是数字，收到的是：」冒号后面就是空的），\
+                而发布前体检只核对 $. 后面<b>第一个变量名</b>有没有人写过，子键一概不看 —— 点了运行才炸。所以：
+                - 上面<b>列出来的</b>工具，子键只能从它那一行里取，一个字母都别改；
+                - 上面<b>没列出来的</b>工具（含所有自定义工具），平台尚未登记它的顶层键 —— \
+                别对它写 {{$.变量.子键}}；真要取子键，先插一个 script 节点把键名打出来看一眼，别赌；
+                - 🔴 建表结果里那个 id 在<b>顶层</b>：写 {{$.create_out.id}}，<b>没有 .model 这一层</b>。\
+                入参才整块嵌在 args.model 里，出参不嵌 —— 这一进一出的差别最容易搞反。
+                """);
+        sb.append("> 新登记的工具会自动出现在上面（声明写在工具自己的代码里），本表不需要谁去维护。\n\n");
     }
 
     private void appendKeyList(StringBuilder sb, List<CatalogTool> tools) {
@@ -792,7 +854,7 @@ public class WorkflowDslPlannerPrompt {
             RiskLevel declared = tool.getDeclaredRisk() == null ? RiskLevel.HIGH : tool.getDeclaredRisk();
             out.add(new CatalogTool(tool.getName(), tool.getDisplayName(), tool.getDescription(),
                     tool.getParamsSchema(), declared, tool.getDeclaredResultArrayKeys(),
-                    tool.isDeclaredResultShapeKnown()));
+                    tool.getDeclaredResultKeys(), tool.isDeclaredResultShapeKnown()));
         }
         return out;
     }
@@ -826,7 +888,7 @@ public class WorkflowDslPlannerPrompt {
             out.add(new CatalogTool(row.getToolKey(),
                     StrUtil.blankToDefault(row.getDisplayName(), row.getToolKey()),
                     row.getDescription(), row.getParamsSchema(),
-                    RiskLevel.parseOrHigh(row.getRiskLevel()), List.of(), false));
+                    RiskLevel.parseOrHigh(row.getRiskLevel()), List.of(), List.of(), false));
         }
         return out;
     }

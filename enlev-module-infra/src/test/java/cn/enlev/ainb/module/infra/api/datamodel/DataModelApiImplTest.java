@@ -4,10 +4,13 @@ import cn.enlev.ainb.framework.common.pojo.PageResult;
 import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
 import cn.enlev.ainb.module.infra.api.datamodel.dto.DataModelSaveReqDTO;
 import cn.enlev.ainb.module.infra.api.datamodel.dto.DataModelStructureRespDTO;
+import cn.enlev.ainb.module.infra.api.formdesign.FormDesignApiImpl;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelSaveReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelStructureRespVO;
 import cn.enlev.ainb.module.infra.dal.dataobject.datamodel.DataModelDO;
 import cn.enlev.ainb.module.infra.enums.artifact.ArtifactSourceEnum;
+import cn.enlev.ainb.module.infra.enums.datamodel.DataModelColumnTypeEnum;
+import cn.enlev.ainb.module.infra.framework.datamodel.config.DataModelProperties;
 import cn.enlev.ainb.module.infra.framework.datamodel.core.model.TableColumnModel;
 import cn.enlev.ainb.module.infra.framework.datamodel.core.model.TableIndexModel;
 import cn.enlev.ainb.module.infra.service.datamodel.DataModelService;
@@ -57,6 +60,9 @@ public class DataModelApiImplTest extends BaseMockitoUnitTest {
 
     @Mock
     private DataModelService dataModelService;
+
+    @Mock
+    private DataModelProperties dataModelProperties;
 
     private TableColumnModel col(String name) {
         return new TableColumnModel().setColumnName(name).setColumnType("STRING")
@@ -246,6 +252,60 @@ public class DataModelApiImplTest extends BaseMockitoUnitTest {
                 "描述里少了这句，模型就会去建一个必被 MySQL 3152 拒掉的 JSON 索引"
                         + "（3152 不是 1170：它连前缀长度都不认，只能靠生成列）。实际："
                         + byType.get("JSON").getDescription());
+    }
+
+    /**
+     * 🔴 流程回写列的判据只有这一份（B18，方案 §10.13）
+     *
+     * <p>{@code FormDesignApiImpl#resolveUnavailableReason} 第 6/7 条判「这张表够不够格挂流程」，
+     * 而它给出的是**事后**判决：建表、存草稿、发布一路绿灯，到挂流程那一刻才把表单标成「不可用」，
+     * 而那时 DDL 已经落地、回滚不掉。{@code getTableConstraints()} 存在的意义就是把同一条规则
+     * <b>提前</b>交给 AI 侧的生成后校验，让它拦在建表参数上。
+     *
+     * <p>所以本条断言的是「两边不可能漂移」，而不是「值等于某个字面量」：
+     * 列名与最小长度取自 {@code FormDesignApiImpl} 的常量，合格类型取自
+     * {@code DataModelColumnTypeEnum} 的 {@code javaType}。写死 {@code "process_status"} 或
+     * {@code "TINYINT"} 的话，改了那边不会红在这里，表现恰好是这条要防的那个 bug。
+     *
+     * <p>{@code allowedTypes} 必须是**受控类型名**而不是 MySQL 词：B17 记的就是两份类型词表
+     * 各自漂移的代价（{@code varchar} 与 {@code STRING} 说的是同一列，两边都「对」，写库时错）。
+     */
+    @Test
+    @DisplayName("🔴 flowColumns：两列的名字/长度取自就绪校验，合格类型取自列类型枚举")
+    void testTableConstraints_flowColumns() {
+        List<DataModelApi.FlowColumnConstraint> flowColumns =
+                dataModelApi.getTableConstraints().getFlowColumns();
+
+        assertEquals(2, flowColumns.size(), "平台保留的流程回写列就两列：" + flowColumns);
+        Map<String, DataModelApi.FlowColumnConstraint> byName = flowColumns.stream()
+                .collect(Collectors.toMap(DataModelApi.FlowColumnConstraint::getColumnName, Function.identity()));
+        assertTrue(byName.containsKey(FormDesignApiImpl.COLUMN_PROCESS_INSTANCE_ID), byName.keySet().toString());
+        assertTrue(byName.containsKey(FormDesignApiImpl.COLUMN_PROCESS_STATUS), byName.keySet().toString());
+
+        DataModelApi.FlowColumnConstraint instanceId = byName.get(FormDesignApiImpl.COLUMN_PROCESS_INSTANCE_ID);
+        assertEquals(List.of(DataModelColumnTypeEnum.STRING.getType()), instanceId.getAllowedTypes());
+        assertEquals(FormDesignApiImpl.PROCESS_INSTANCE_ID_MIN_LENGTH, instanceId.getMinLength(),
+                "长度下限抄的就绪校验那一份，短了平台写进去的值会被截断");
+
+        DataModelApi.FlowColumnConstraint status = byName.get(FormDesignApiImpl.COLUMN_PROCESS_STATUS);
+        assertTrue(status.getAllowedTypes().contains(DataModelColumnTypeEnum.TINYINT.getType()),
+                "状态码是整数，TINYINT 必须在合格名单里（第 6 轮实录就是把它建成了 STRING）："
+                        + status.getAllowedTypes());
+        assertTrue(status.getAllowedTypes().contains(DataModelColumnTypeEnum.INT.getType()),
+                status.getAllowedTypes().toString());
+        assertTrue(status.getAllowedTypes().contains(DataModelColumnTypeEnum.LONG.getType()),
+                status.getAllowedTypes().toString());
+        assertFalse(status.getAllowedTypes().contains(DataModelColumnTypeEnum.STRING.getType()),
+                "STRING 一进来这条约束就等于没有：" + status.getAllowedTypes());
+        assertNull(status.getMinLength(), "整数型不看长度");
+
+        // 🔴 名单里的每个名字都得是平台真收的受控类型 —— 否则 AI 照着改也改不出来
+        List<String> supported = dataModelApi.getColumnTypeList().stream()
+                .map(DataModelApi.ColumnTypeRespDTO::getType).toList();
+        for (DataModelApi.FlowColumnConstraint constraint : flowColumns) {
+            assertTrue(supported.containsAll(constraint.getAllowedTypes()),
+                    constraint.getColumnName() + " 的合格类型不是受控类型名：" + constraint.getAllowedTypes());
+        }
     }
 
     // ==================== 两个读者之间的对账 ====================

@@ -5,6 +5,7 @@ import cn.enlev.ainb.framework.common.pojo.PageParam;
 import cn.enlev.ainb.framework.common.util.object.BeanUtils;
 import cn.enlev.ainb.module.infra.api.datamodel.dto.DataModelSaveReqDTO;
 import cn.enlev.ainb.module.infra.api.datamodel.dto.DataModelStructureRespDTO;
+import cn.enlev.ainb.module.infra.api.formdesign.FormDesignApiImpl;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelPageReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelSaveReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelStructureRespVO;
@@ -247,7 +248,40 @@ public class DataModelApiImpl implements DataModelApi {
         dto.setStringMaxLength(MysqlDdlBuilder.STRING_MAX_LENGTH);
         dto.setStringDefaultLength(MysqlDdlBuilder.STRING_DEFAULT_LENGTH);
         dto.setSystemColumnNames(List.copyOf(SystemColumnInjector.SYSTEM_COLUMNS));
+        // 🔴 两列的<b>名字</b>与<b>最小长度</b>都取自 FormDesignApiImpl 的常量：判「这两列够不够格挂流程」
+        //    的就绪校验（FormDesignApiImpl#resolveUnavailableReason 第 6/7 条）读的是同一份，
+        //    这里再写一遍字面量的话，改了那边不会红在这里，表现是「建表放行、挂流程才拒」
+        dto.setFlowColumns(List.of(
+                flowColumn(FormDesignApiImpl.COLUMN_PROCESS_INSTANCE_ID,
+                        List.of(DataModelColumnTypeEnum.STRING.getType()),
+                        FormDesignApiImpl.PROCESS_INSTANCE_ID_MIN_LENGTH),
+                flowColumn(FormDesignApiImpl.COLUMN_PROCESS_STATUS, integerColumnTypes(), null)));
         return dto;
+    }
+
+    private static DataModelApi.FlowColumnConstraint flowColumn(String columnName, List<String> allowedTypes,
+                                                                Integer minLength) {
+        DataModelApi.FlowColumnConstraint constraint = new DataModelApi.FlowColumnConstraint();
+        constraint.setColumnName(columnName);
+        constraint.setAllowedTypes(allowedTypes);
+        constraint.setMinLength(minLength);
+        return constraint;
+    }
+
+    /**
+     * 整数族的受控类型名（TINYINT / INT / LONG）
+     *
+     * <p>🔴 判据取枚举自己的 {@code javaType}，不在这里把三个名字再列一遍：
+     * 「哪些受控类型是整数」只有 {@code DataModelColumnTypeEnum} 说得准，日后加一个整数类型这里自动跟上。
+     * 比对用 {@code Integer.class.getSimpleName()} 而不是字面量 {@code "Integer"} 同理 ——
+     * 枚举里那个字符串被人改错时，这里会当场红，而不是悄悄放行一个非整数类型。
+     */
+    private static List<String> integerColumnTypes() {
+        Set<String> integerJavaTypes = Set.of(Integer.class.getSimpleName(), Long.class.getSimpleName());
+        return Arrays.stream(DataModelColumnTypeEnum.values())
+                .filter(item -> integerJavaTypes.contains(item.getJavaType()))
+                .map(DataModelColumnTypeEnum::getType)
+                .toList();
     }
 
     private DataModelSaveReqVO toSaveReqVO(DataModelSaveReqDTO reqDTO) {

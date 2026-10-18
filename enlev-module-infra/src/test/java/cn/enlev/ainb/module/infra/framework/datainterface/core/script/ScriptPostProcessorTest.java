@@ -168,4 +168,73 @@ class ScriptPostProcessorTest {
         assertEquals("ok", processor.process("return 'ok';", null));
     }
 
+    // ==================== 🔴 共享 Engine（B4）：隔离没被共享掉、中断没把 Engine 打坏 ====================
+    //
+    // 这三条与 agent 侧 ScriptSandboxTest 同款。冷启动的实测数字记在 ScriptSandbox#warmUp() 的表里，
+    // 本类刻意不抄第二份，也不断言任何耗时阈值 —— surefire 一个 JVM 里跑整模块的测试，
+    // 轮到本类时 Truffle 早被别的用例暖过了，耗时断言只会时而红时而绿，最后被人删掉。
+
+    @Test
+    @DisplayName("🔴 共享 Engine 不串全局对象：上一段脚本写进 globalThis 的东西，下一段读不到")
+    void testSharedEngine_globalsDoNotLeak() {
+        assertEquals(1L, processor.process("globalThis.leaked = 42; return 1;", null));
+        assertEquals("undefined", processor.process("return typeof globalThis.leaked;", null),
+                "两次执行共享一个 Engine，但必须各自一个新 Context —— "
+                        + "全局对象串了就等于两个数据接口的后处理脚本能互相读写变量");
+    }
+
+    @Test
+    @DisplayName("🔴 共享 Engine 不串 data 绑定：上一次的 __dataJson 不会残留到下一次")
+    void testSharedEngine_dataBindingDoesNotLeak() {
+        assertEquals(2, ((List<?>) processor.process("return data;", sampleData())).size());
+        assertEquals(0L, processor.process("return data.length;", List.of()),
+                "第二次传的是空列表，脚本就必须看到空列表 —— 绑定是 Context 级的，"
+                        + "看到上一次的 2 条就意味着一个接口能读到另一个接口的返回值");
+        assertEquals(Boolean.TRUE, processor.process("return data === null;", null),
+                "data 为 null 时也得是新绑定的 null，而不是上一次那份残留");
+    }
+
+    /**
+     * 🔴 本节最重要的一条：超时中断之后沙箱<b>仍然可用</b>
+     *
+     * <p>{@code Context.close(true)} 是「带着 cancelIfExecuting 关闭」，会把正在跑的那段 JS 硬掐掉。
+     * 改成共享 Engine 之前，被掐的是那个一次性 Context 连同它自己的隐式 Engine —— 掐坏了也无所谓，
+     * 下次重建一个就是。现在 Engine 是<b>长命</b>的，所以必须确认「掐掉一个 Context」不会殃及它。
+     *
+     * <p>⚠️ 顺序有讲究：先制造一次真超时，<b>再</b>跑一段正常脚本。反过来写就什么都没验到。
+     */
+    @Test
+    @DisplayName("🔴 死循环被中断后，共享 Engine 没被打坏，后续脚本照常执行")
+    void testSharedEngine_usableAfterTimeoutCancellation() {
+        assertThrows(ServiceException.class, () -> processor.process("while(true){}", null),
+                "死循环必须被超时掐掉（这一半上面 testSandbox_timeout 已验，这里只是把 Engine 置于同样的境地）");
+        assertEquals("ok", processor.process("return 'ok';", null),
+                "上一次是强行中断的，共享的 Engine 必须还能继续服务 —— 否则一个死循环脚本"
+                        + "就能废掉此后所有数据接口的后处理，比它本来那个「首跑超时」的毛病严重得多");
+    }
+
+    /** 同一条，只是把「中断」换成「脚本自己抛错」—— 那是另一条关闭路径（finally 里非取消式的 close） */
+    @Test
+    @DisplayName("脚本运行期抛错之后，共享 Engine 同样没被打坏")
+    void testSharedEngine_usableAfterScriptError() {
+        assertThrows(ServiceException.class, () -> processor.process("throw new Error('炸了');", null));
+        assertEquals("ok", processor.process("return 'ok';", null));
+    }
+
+    /**
+     * 预热把整条真实代码路径跑通（建 Context、绑 {@code __dataJson}、{@code JSON.parse}、eval、
+     * convert、close），且之后沙箱立即可用、可重复调用
+     *
+     * <p>🔴 预热失败绝不能冒出来：它挂在 {@code @PostConstruct} 上，一抛就是<b>容器起不来</b>，
+     * 那会把一个后处理脚本的毛病放大成全站不可用。真正的兜底是 {@code warmUp()} 里那个
+     * {@code catch (Throwable)} —— 谁把它删了，本条就失去意义。
+     */
+    @Test
+    @DisplayName("预热不抛异常，且预热之后沙箱立即可用")
+    void testWarmUp_neverThrowsAndLeavesSandboxUsable() {
+        assertDoesNotThrow(() -> processor.warmUp());
+        assertDoesNotThrow(() -> processor.warmUp());
+        assertEquals(2L, processor.process("return 1 + 1;", null));
+    }
+
 }

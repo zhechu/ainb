@@ -79,6 +79,17 @@ public class FormInspectTool implements AgentToolFunction {
         return List.of("problems");
     }
 
+    /**
+     * 见 {@link AgentToolFunction#resultKeys}：本工具顶层键
+     *
+     * <p>{@code passed} 是布尔、{@code conclusion} 是给人看的一句话 ——
+     * 要按体检结果分流，用 condition.rule 判 {@code passed}，别去解析 {@code conclusion} 的文本。
+     */
+    @Override
+    public List<String> resultKeys() {
+        return List.of("id", "passed", "problems", "conclusion");
+    }
+
     @Override
     public String paramsSchema() {
         return "id（必填，数字）：表单编号";

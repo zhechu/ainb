@@ -1,5 +1,6 @@
 package cn.enlev.ainb.module.agent.framework.agent.core.validate;
 
+import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.module.infra.api.datamodel.DataModelApi;
 import cn.enlev.ainb.module.infra.api.datamodel.dto.DataModelSaveReqDTO;
@@ -9,9 +10,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -86,6 +89,7 @@ public class DataModelUpdateValidator {
         validateTableNameUnchanged(reqDTO, current, result);
         validateSystemColumns(targetNames, currentNames, result);
         validatePrimaryKey(reqDTO, current, result);
+        validateFlowWritebackColumns(reqDTO, current, result);
         validateDrops(targetNames, currentNames, result);
         validateNoRiskConfirmed(reqDTO, result);
         validateNoConfirmDropColumns(reqDTO, result);
@@ -286,6 +290,54 @@ public class DataModelUpdateValidator {
                     + "它应当由工具从 datamodel_structure 的取回值里自动带上，"
                     + "模型不需要也不应该自己填 —— 出现这条说明工具链有问题，请把这句话原样告诉用户");
         }
+    }
+
+    // ==================== 流程回写列（B18） ====================
+
+    /**
+     * 新增的、或这次改了类型的流程回写列，类型要合格（判据与建表那条<b>同一个方法</b>）
+     *
+     * <p>事故与理由见 {@link DataModelCreateValidator#validateFlowWritebackColumns} 的规则头
+     * （建表时把 {@code process_status} 建成 STRING，表单从此挂不上审批流，而唯一的补齐入口拒绝动手）。
+     * 改表这一侧是同一个缺陷的第二个入口：给既有表补流程列，走的正是这里。
+     *
+     * <h3>🔴 只判「新增」与「改了类型」的列，<b>不判原样回传的那些</b></h3>
+     * 改表是全量同步语义，{@code reqDTO.columns} 里绝大多数是<b>原样回传</b>的既有列。
+     * 一张历史上就把 {@code process_status} 建成了 varchar 的表（本次事故那张就是），
+     * 若连原样回传的列一起判，那么对这张表的<b>任何</b>一次改表都会被拦 ——
+     * 包括「加一个无关字段」，也包括「把这一列的类型改对」之外的每一次修复尝试。
+     * 表现是这张表从此改不动，而报错指着一次它并没打算做的改动。
+     * 判据因此收窄成：这一列在原结构里<b>不存在</b>，或它的类型与原结构<b>不一致</b>。
+     * 后者恰好把「模型正在把类型改对」那一档放过去（改完就合格了）。
+     */
+    private void validateFlowWritebackColumns(DataModelSaveReqDTO reqDTO,
+                                              DataModelStructureRespDTO current,
+                                              AgentValidateResult result) {
+        if (CollUtil.isEmpty(reqDTO.getColumns())) {
+            return;
+        }
+        Map<String, String> currentTypes = new HashMap<>();
+        for (DataModelStructureRespDTO.ColumnDTO column
+                : CollUtil.emptyIfNull(current.getColumns())) {
+            if (column != null && StrUtil.isNotBlank(column.getColumnName())) {
+                currentTypes.put(column.getColumnName().trim().toLowerCase(Locale.ROOT),
+                        StrUtil.trimToEmpty(column.getColumnType()));
+            }
+        }
+        List<DataModelSaveReqDTO.ColumnDTO> judged = new ArrayList<>();
+        for (DataModelSaveReqDTO.ColumnDTO column : reqDTO.getColumns()) {
+            if (column == null || StrUtil.isBlank(column.getColumnName())) {
+                continue;   // 没名字的列不是本条的形状
+            }
+            String name = column.getColumnName().trim().toLowerCase(Locale.ROOT);
+            String before = currentTypes.get(name);
+            String after = StrUtil.trimToEmpty(column.getColumnType());
+            if (before == null || !before.equalsIgnoreCase(after)) {
+                judged.add(column);
+            }
+        }
+        DataModelCreateValidator.validateFlowWritebackColumns(judged,
+                dataModelApi.getTableConstraints(), result);
     }
 
     // ==================== 辅助 ====================

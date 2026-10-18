@@ -6,7 +6,7 @@ import cn.enlev.ainb.module.agent.controller.admin.def.vo.AgentDefSaveReqVO;
 import cn.enlev.ainb.module.agent.dal.dataobject.def.AgentDefDO;
 import cn.enlev.ainb.module.agent.dal.mysql.def.AgentDefMapper;
 import cn.enlev.ainb.module.agent.enums.AgentDefStatusEnum;
-import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -51,12 +51,18 @@ public class AgentDefServiceImpl implements AgentDefService {
     private AgentDefMapper defMapper;
 
     /**
-     * 工具注册表（增量12 / slice-3b）：发布 Agent 时校验 {@code toolKeys} 里每个键都已登记且为只读
-     * （<b>声明</b>风险级 {@code getDeclaredRisk()} 不要求确认）。聊天工具循环无人工确认，
-     * 写工具绝不能绑进来自动执行。
+     * 工具目录（增量12 / slice-3b；B2 起换成 {@link AgentToolCatalog}）：发布 Agent 时校验
+     * {@code toolKeys} 里每个键都已登记且为只读（<b>声明</b>风险级不要求确认）。
+     * 聊天工具循环无人工确认，写工具绝不能绑进来自动执行。
+     *
+     * <p>🔴 此前这里注入的是 {@code AgentToolRegistry}，即<b>只认代码内置工具</b>——而运行期的
+     * {@code AgentSecurityGateway#checkTool} 与 {@code AgentToolExecutor#execute} 都是
+     * registry-first、{@code agent_tool_def} 回落，自定义工具是真能执行的。于是「自定义工具绑不到智能体」
+     * 成了必然：发布期一句「工具(x)未登记」把它挡死。换成目录之后两类工具走同一份判据，
+     * 理由与其余四处同源调用点写在 {@link AgentToolCatalog} 的类注释里。
      */
     @Resource
-    private AgentToolRegistry toolRegistry;
+    private AgentToolCatalog toolCatalog;
 
     @Override
     public PageResult<AgentDefDO> getDefPage(AgentDefPageReqVO pageReqVO) {
@@ -387,6 +393,15 @@ public class AgentDefServiceImpl implements AgentDefService {
      * 写工具（建表/改表/发布等）绝不能绑进来被模型自动执行。未登记工具也拒——填错键会让循环运行期「查不到工具」，
      * 不如发布时就 fail-loud（本平台头号缺陷「配了不生效且无提示」的翻版）。
      *
+     * <h3>🔴 「已登记」= 内置注册表 ∪ 当前租户的自定义工具目录（B2，2026-10-18）</h3>
+     * 解析统一走 {@link AgentToolCatalog}，与运行期的网关、执行器、system prompt 渲染同一份合流结果。
+     * 此前本方法只查 {@code AgentToolRegistry}，而 {@code AgentToolExecutor} 早就支持回落自定义工具，
+     * 于是「自定义工具绑不到智能体」是<b>准入自己造出来的</b>限制，不是能力缺失。
+     * ⚠️ 但只放开这一处是不够的、而且会造出新的假绿灯：{@code AgentLoopPrompt#appendTools} 若仍旧只查
+     * registry，绑上去的自定义工具<b>不会进 system prompt</b>，模型压根不知道有它 —— 发布通过、聊天里
+     * 模型永远不调它、也没有任何提示，恰好是本平台头号缺陷的形状。故那一处与两道运行期只读闸同步改了，
+     * 五个调用点全部改问目录（清单见 {@link AgentToolCatalog} 类注释的表）。
+     *
      * <h3>🔴 「已停用」刻意<b>不</b>进硬闸，只作为警告返回（D4-25 后端半，2026-10-05 裁定）</h3>
      * 前两条判的是<b>这份配置本身对不对</b>——键写错了、或绑了写工具，都是发布者的错，拒了让他改。
      * 「已停用」判的却是<b>别人后来改了什么</b>：工具是在「工具管理」页被管理员停用的，与本 Agent 的配置无关。
@@ -413,17 +428,30 @@ public class AgentDefServiceImpl implements AgentDefService {
             if (key.isEmpty()) {
                 continue;
             }
-            AgentToolRegistry.ToolDefinition def = toolRegistry.get(key);
-            if (def == null) {
-                throw exception(AGENT_DEF_TOOL_INVALID, "工具(" + key + ")未登记");
+            AgentToolCatalog.ToolView tool = toolCatalog.resolve(key);
+            if (tool == null) {
+                // 🔴 文案要说清「查的是哪两处」：B2 之前只查内置注册表，于是管理员在「工具管理」页
+                //    明明登记好了一个自定义工具、也开着启用，绑到 Agent 上点发布却报「未登记」——
+                //    他会去反复检查那个工具是不是没保存成功。点名两个来源，他才知道该往哪儿看。
+                throw exception(AGENT_DEF_TOOL_INVALID,
+                        "工具(" + key + ")未登记：既不在内置工具注册表里，当前租户的「工具管理」页也没有它");
             }
-            // 🔴 读「声明」风险级 getDeclaredRisk()，而不是 ToolDefinition 上那两个走租户生效值的
-            //    isRequireConfirm()/getRisk()：agent_tool_override 一行数据就能把 IRREVERSIBLE 压成
-            //    READ_ONLY（ToolOverride 的 javadoc 明写「risk 允许低于声明值，产品决策」），压完之后
+            if (!tool.executable()) {
+                // FORM / SCRIPT 是 {@code ToolSourceEnum} 里的预留位，buildFunction 遇到它们直接抛
+                // AGENT_TOOL_SOURCE_UNSUPPORTED。登记入口只放行 DATA_INTERFACE，故这一支只有
+                // 「绕过接口直接改库」才走得到 —— 但真走到了必须拦在发布期：放过去就是
+                // 「发布成功、聊天里每次调用都失败」，而用户看不出失败与这次发布有关。
+                throw exception(AGENT_DEF_TOOL_INVALID,
+                        "工具(" + key + ")的来源(" + tool.source() + ")当前不可执行，不能绑定到 Agent");
+            }
+            // 🔴 读「声明」风险级，而不是走租户生效值的那个（{@code effectiveRisk}/{@code requireConfirm()}）：
+            //    内置工具的生效值可被 agent_tool_override 一行数据从 IRREVERSIBLE 压成 READ_ONLY
+            //    （ToolOverride 的 javadoc 明写「risk 允许低于声明值，产品决策」），压完之后
             //    这道发布闸就看不见写工具了 —— 而聊天工具循环是<b>无人值守</b>的，没有 Plan 确认兜着。
             //    界面上工具照样标着写操作、审计里也照样是写操作，只有准入判定被改写，故静默。
+            //    自定义工具没有覆盖表，声明值就是它 risk_level 那一列，不存在被洗的路子。
             //    与 AgentLoopGraphBuilder 的两道只读闸、WorkflowDslValidator 的 V3/V11 同口径。
-            RiskLevel declaredRisk = def.getDeclaredRisk() == null ? RiskLevel.HIGH : def.getDeclaredRisk();
+            RiskLevel declaredRisk = tool.declaredRisk();
             if (declaredRisk.isRequireConfirm()) {
                 throw exception(AGENT_DEF_TOOL_INVALID,
                         "工具(" + key + ")是写操作工具（声明风险等级 " + declaredRisk.getDescription()
@@ -433,7 +461,7 @@ public class AgentDefServiceImpl implements AgentDefService {
             //    判「算不算只读」必须按声明值（否则一行覆盖就能把写工具洗成只读，绕过无人值守的准入闸）；
             //    判「调用会不会被拒」必须按生效值 —— 网关读的就是它，「停用」这个维护动作当次即真生效。
             //    两句判的是不同的问题，所以取不同的来源。前端 toolList 与 D4-25 的置灰同此口径。
-            if (!def.isEnabled()) {
+            if (!tool.enabled()) {
                 disabled.add(key);
             }
         }

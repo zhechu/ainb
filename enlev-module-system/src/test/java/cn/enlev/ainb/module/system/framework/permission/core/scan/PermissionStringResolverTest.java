@@ -109,6 +109,29 @@ public class PermissionStringResolverTest {
         }
     }
 
+    @Test
+    public void testResolve_档C_在线表单查看明文必须不塌缩() {
+        // 🔴 跨模块不变量：产生方在 infra（FormDesignServiceImpl#buildMenuConfig 的第 8 个动作
+        //    与 FormDesignRuntimeController#getPlainField 的第二道门），判定方在本类。
+        //    两边隔着模块边界，没有任何编译期约束能把它们绑在一起，只能靠这条测试。
+        //
+        // view-plain 刻意【不在】VERB_TO_ACTION 里。一旦有人把它「顺手规整」进去
+        // （最像的写法是 map.put("view-plain", GrantActionEnum.VIEW)），
+        // 它就会塌成 (infra:form-design-run:{code}, VIEW) —— 与 query 共用同一行资源、
+        // 同一个动作 ⟹ 能查列表的人自动能看脱敏字段明文。
+        //
+        // 那正是这次拆分要消除的等式，而且失效是【静默】的：
+        // 授权树里按钮还在、名字还叫「查看明文」，只是它已经不再单独判定任何东西。
+        // 本仓库反复记录的那类「配了、看着生效了、就是不生效」，这就是一个。
+        String permission = "infra:form-design-run:employee:view-plain";
+
+        Resolution r = resolver.resolve(permission);
+
+        assertEquals(permission, r.getResourceKey(), "应整串作为资源身份保留，不与 query 并成一行");
+        assertEquals(Tier.BUSINESS_VERB, r.getTier());
+        assertFalse(r.isCollapsed(), "塌缩 ⟹「能查列表」等于「能看明文」，拆分静默失效");
+    }
+
     // ========== 档 D：两段式资源身份 ==========
 
     @Test

@@ -106,4 +106,61 @@ public interface AgentToolFunction {
         return true;
     }
 
+    /**
+     * 结果对象<b>顶层</b>的键，按出现顺序（全部返回分支的并集）
+     *
+     * <h3>它和 {@link #resultArrayKeys()} 管的是两件不同的事</h3>
+     * 那个管「script 节点里 pickRows 该点名哪个数组」，本条管「<b>下游节点写
+     * {@code {{$.某变量.某键}}} 时，那个键到底存不存在</b>」。前者错了会 throw 一句看得懂的中文，
+     * 后者错了<b>什么都不响</b> —— 见下面。
+     *
+     * <h3>🔴 为什么非登记不可：猜错的路径不会报错，只会安静地变成空串</h3>
+     * 实测（execution 217 / def 900217）：{@code datamodel_create} 回的是<b>扁平</b>对象
+     * {@code {id, tableName, columnCount, message}}，规划器却写了
+     * {@code "id":"{{$.create_out.model.id}}"} —— 它把<b>入参</b>的形状
+     * （建表参数确实整块嵌在 {@code args.model} 里）镜像成了<b>出参</b>的形状。
+     * 于是 {@code StatePathNavigator.navigate} 在 {@code model} 那一段拿到 null 并<b>按设计返回 null</b>
+     * （它刻意不抛，见其类注释），{@code StateTemplateResolver.stringify(null)} 再把它变成 {@code ""}，
+     * 最后 {@code Long.parseLong("")} 抛出
+     * 「工具(datamodel_structure)的参数不合法：id 必须是数字，收到的是：」——
+     * 冒号后面空的，看错误的人根本不知道那个值原本该是什么。
+     * 而<b>发布前体检查不出来</b>：{@code WorkflowDslValidator} 的 {@code PLACEHOLDER_ROOT}
+     * 正则只截取 {@code $.} 后的第一个标识符（{@code create_out}，确实可解析），
+     * {@code .model.id} 整段被丢掉。同一条链路上另两个引用
+     * {@code {{$.draft_out.id}}} 是对的，所以这不是「模型不会写」，是「模型只能赌」。
+     *
+     * <h3>为什么模型只能赌</h3>
+     * 提示词里那张「返回值形状」表只渲染 {@link #resultArrayKeys()}，
+     * 而 {@code datamodel_create} 只声明了 {@code warnings} 一个数组键 ——
+     * 那个真正被下游要的标量 {@code id} <b>从来没被登记过，也从没印给模型看过</b>。
+     * 唯一提到它的地方是样例3 里一句 {@code {{$.createOut}}}（整个对象塞进 prompt），
+     * 全平台没有一个样例演示过「从建表结果里取 id」。
+     *
+     * <h3>登记之后有三处受益（缺一处就还会犯）</h3>
+     * <ol>
+     *   <li>提示词把顶层键印出来，模型照着写；</li>
+     *   <li>校验器 V35 拿它判「这个子键不存在」，在<b>体检</b>阶段报 error 并列出真实键名，
+     *       规划器于是能自修正 —— 不必指望模型每次都读对那张表；</li>
+     *   <li>错误信息能点名「实有的键是 …」，而不是留一个空尾巴。</li>
+     * </ol>
+     *
+     * <h3>🔴 空列表的意思是「未登记」，不是「不回对象」</h3>
+     * 这一点与 {@link #resultArrayKeys()} <b>刻意不同</b>，别照着那边的直觉改：
+     * 那边空列表被渲染成一句确定的指引（「压根不回数组，别对它用 pickRows」），
+     * 因为 51 个工具都已经逐个核过了；本条<b>还没有</b>，绝大多数工具尚未登记，
+     * 若把空列表也当成断言，提示词就会对它们说一句假话，V35 更会照着假话去拦真能跑的流程。
+     * 所以渲染时把未登记者单独归一栏、明说「平台没登记它的顶层键，别猜子键」，
+     * V35 对未登记者一律<b>沉默</b>（宁可漏报，不可误报 —— 误报会把能跑的流程拦在体检外）。
+     * 形状真的不可静态声明的工具（{@link #resultShapeKnown()} 为 false）同样落这一栏。
+     *
+     * <p>要写<b>全部返回分支</b>的并集，理由同 {@link #resultArrayKeys()}：
+     * 模型在规划期不知道会走哪条。条件性的键（仅在有告警时才出现的 {@code warnings}）也要列。
+     * 键名允许中文（{@code datamodel_structure} 的 {@code 改表须知} 是真键名，不是笔误）。
+     *
+     * @return 顶层键，按出现顺序；<b>尚未登记</b>时返回空列表
+     */
+    default List<String> resultKeys() {
+        return List.of();
+    }
+
 }

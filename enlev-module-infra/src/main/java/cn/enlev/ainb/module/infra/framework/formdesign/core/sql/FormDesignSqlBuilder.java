@@ -828,6 +828,21 @@ public class FormDesignSqlBuilder {
          * BETWEEN 的第二个值
          */
         private Object value2;
+        /**
+         * 该字段落库时的多值形态，为 null 表示按标量处理
+         *
+         * <p>🔴 只有【用户从查询区发来的条件】才该被打上它。
+         *
+         * <p>服务内部另有三处也构造 EQ 条件 ——
+         * {@code validateBusinessKey}、{@code countByFieldValue}（唯一性校验）、
+         * {@code FormImportServiceImpl#findExistingRow}（导入判重）。
+         * 它们传进去的值<b>已经过 serialize</b>，语义就是「与库里那一整串逐字相等」，
+         * 正是判重需要的语义。给它们打上形态标记，判据会从「整串相等」松成
+         * 「交集非空」，于是两条勾了部分相同选项的记录会被判成不重复 —— 静默放过脏数据。
+         *
+         * <p>默认 null 就是这道保护：不打标记的路径行为与本次改动之前逐字节一致。
+         */
+        private MultiValueShape storedShape;
     }
 
     /**

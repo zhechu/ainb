@@ -1,14 +1,18 @@
 package cn.enlev.ainb.module.agent.framework.agent.core.loop;
 
 import cn.enlev.ainb.framework.common.exception.ServiceException;
+import cn.enlev.ainb.module.agent.dal.dataobject.tooldef.AgentToolDefDO;
+import cn.enlev.ainb.module.agent.enums.ToolSourceEnum;
 import cn.enlev.ainb.module.agent.framework.agent.config.AgentLoopProperties;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.dsl.NodeDTO;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.trace.NodeTraceRecorder;
 import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentExecutionContext;
 import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentSecurityGateway;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolExecutor;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
+import cn.enlev.ainb.module.agent.service.tooldef.AgentToolDefService;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
 import cn.enlev.ainb.module.ai.api.model.dto.AiChatReqDTO;
 import cn.enlev.ainb.module.ai.api.model.dto.AiChatRespDTO;
@@ -57,7 +61,9 @@ import static org.mockito.Mockito.when;
  *   <li>③不收敛：每轮都 tool_calls 到 maxSteps → 抛 {@code WORKFLOW_AGENT_LOOP_NOT_CONVERGED}（fail-close，
  *       <b>不依赖 recursionLimit 静默截断</b>）；</li>
  *   <li>④只读强制：模型点名<b>写工具</b> → 不执行、回灌拒绝消息、循环继续（运行期第二道闸）；
- *       ④-b 两道闸都读<b>声明</b>风险级 —— 被 {@code agent_tool_override} 压成只读的写工具照样拦（D11）。</li>
+ *       ④-b 两道闸都读<b>声明</b>风险级 —— 被 {@code agent_tool_override} 压成只读的写工具照样拦（D11）；
+ *       ④-c 自定义工具（{@code agent_tool_def}）能进 tools[] 并真跑起来，写工具 / 不可执行来源 / 缺风险级
+ *       照样编译期拒，且结果必被截断（B2）。</li>
  * </ol>
  *
  * <p>纯内存：{@code MemorySaver} + mock {@link AiModelApi}（按轮脚本化返回）+ mock {@link AgentToolExecutor}
@@ -72,21 +78,38 @@ class AgentLoopGraphBuilderTest {
     private AgentToolExecutor toolExecutor;
     private AgentToolRegistry toolRegistry;
     private AgentLoopPrompt loopPrompt;
+    private AgentLoopProperties loopProperties;
+    /**
+     * 自定义工具目录（B2）。绝大多数用例不桩它 —— 未桩的 mock 返回 null，
+     * {@code AgentToolCatalog#customRows()} 据此当成「本租户没有自定义工具」，
+     * 于是既有那些 {@code stubReadOnly/stubWrite} 的桩<b>一行都不用改</b>。
+     */
+    private AgentToolDefService toolDefService;
 
     @BeforeEach
     void setUp() {
         aiModelApi = mock(AiModelApi.class);
         toolExecutor = mock(AgentToolExecutor.class);
         toolRegistry = mock(AgentToolRegistry.class);
+        toolDefService = mock(AgentToolDefService.class);
         loopPrompt = mock(AgentLoopPrompt.class);
         when(loopPrompt.buildSystemPrompt(any(), anyInt())).thenReturn("你是 ReAct 助手，每轮只输出一个 JSON 对象");
 
         builder = new AgentLoopGraphBuilder();
         ReflectionTestUtils.setField(builder, "aiModelApi", aiModelApi);
         ReflectionTestUtils.setField(builder, "toolExecutor", toolExecutor);
-        ReflectionTestUtils.setField(builder, "toolRegistry", toolRegistry);
+        // B2 之后 builder 认工具走的是 AgentToolCatalog（内置注册表 ∪ 当前租户自定义工具目录），
+        // 不再是裸 registry。这里塞<b>真</b> catalog、底下垫 mock 的两个协作者：
+        //   ① registry 的桩（下面 stubReadOnly/stubWrite）一个字都不用改 —— catalog 的 toView
+        //      只是把同一批 getter 搬进 record，桩什么就搬什么；
+        //   ② ToolView 是 record，mock 不了；手搓 14 个字段的 record 又会把断言重心从
+        //      「两道闸读的是 declaredRisk 还是 effectiveRisk」挪到「我有没有填对 record」上，
+        //      而那恰恰是本测试 ④-b 要钉的东西。
+        ReflectionTestUtils.setField(builder, "toolCatalog",
+                new AgentToolCatalog(toolRegistry, toolDefService));
         ReflectionTestUtils.setField(builder, "loopPrompt", loopPrompt);
-        ReflectionTestUtils.setField(builder, "loopProperties", new AgentLoopProperties());
+        loopProperties = new AgentLoopProperties();
+        ReflectionTestUtils.setField(builder, "loopProperties", loopProperties);
         // 形状/行为测试不落库：trace 与网关用 mock 占位（begin 返回 null，success/failure 皆空操作）
         ReflectionTestUtils.setField(builder, "traceRecorder", mock(NodeTraceRecorder.class));
         ReflectionTestUtils.setField(builder, "gateway", mock(AgentSecurityGateway.class));
@@ -312,6 +335,119 @@ class AgentLoopGraphBuilderTest {
         Map<String, Object> first = (Map<String, Object>) ((List<?>) traj).get(0);
         String obs = String.valueOf(first.get("observations"));
         assertTrue(obs.contains("写操作"), "观察里应含写工具拒绝说明，实际：" + obs);
+    }
+
+    // ==================== ④-c 自定义工具（agent_tool_def，B2）====================
+
+    /**
+     * 🔴 这一节钉的是 B2 在 agent_loop 上的两半：<b>能进</b>与<b>该拦的照样拦</b>。
+     *
+     * <p>B2 之前这里存在一处<b>三处口径互相矛盾</b>的假绿：{@code WorkflowDslPlannerPrompt#customTools}
+     * 的提示词明写「只读工具……也可放进 {@code agent_loop.tools}」，{@code WorkflowDslValidator} 的
+     * {@code ToolResolver} 也确实认自定义工具（它走 {@code resolveForGateway}，看得到停用行），
+     * 于是模型照着提示词编、{@code /validate} 放行、发布通过 —— 一直到运行期
+     * {@code resolveSpec} 才炸「声明的工具(x)未登记」。<b>体检说是好的</b>，这正是本平台头号缺陷的形状。
+     *
+     * <p>所以放宽准入必须连带钉住三件事，否则就是把「运行期炸」换成更贵的「静默乱来」：
+     * 写工具照样编译期拒、不可执行的来源照样编译期拒、结果<b>必被截断</b>
+     * （自定义工具拿不到 {@code truncateResult=false} 那个白名单待遇）。
+     */
+    private void stubCustomTool(String key, String source, String riskLevel) {
+        AgentToolDefDO row = new AgentToolDefDO();
+        row.setToolKey(key);
+        row.setSource(source);
+        row.setRiskLevel(riskLevel);
+        row.setEnabled(true);
+        row.setDisplayName("销售日报");
+        // registry 查不到它（unstubbed → null），catalog 必然回落到自定义目录 —— 这正是要走的那条路
+        when(toolDefService.getToolDefListIncludingDisabled()).thenReturn(List.of(row));
+    }
+
+    @Test
+    void loop_customReadOnlyTool_compilesAndRuns() throws Exception {
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY");
+        when(toolExecutor.execute(any(), eq("sales_daily_report"), any())).thenReturn(Map.of("amount", 120000));
+        when(aiModelApi.chat(any())).thenReturn(
+                resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"sales_daily_report\",\"params\":{\"day\":\"2026-10-01\"}}]}"),
+                resp("{\"type\":\"answer\",\"text\":\"当天销售额 12 万\"}"));
+
+        Map<String, Object> state = runLoop(
+                loopNode(List.of("sales_daily_report"), 3, "agent_answer", "agent_trace"));
+
+        assertEquals("当天销售额 12 万", state.get("agent_answer"),
+                "🔴 B2 本体：此前 resolveSpec 直接抛「未登记」，连图都建不起来");
+        verify(toolExecutor, times(1)).execute(any(), eq("sales_daily_report"), any());
+        Object traj = state.get("agent_trace");
+        assertTrue(traj instanceof List<?> list && list.size() == 2,
+                "轨迹应含两轮，实际：" + traj);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> first = (Map<String, Object>) ((List<?>) traj).get(0);
+        String obs = String.valueOf(first.get("observations"));
+        assertTrue(obs.contains("120000"), "工具结果要回灌进轨迹，实际：" + obs);
+        assertTrue(obs.contains("tool_observation"),
+                "🔴 工具结果是污点源，自定义工具的也不例外（B2-3）。实际：" + obs);
+    }
+
+    @Test
+    void loop_customWriteTool_refusedAtCompileTime() {
+        stubCustomTool("sales_reset", ToolSourceEnum.DATA_INTERFACE.getSource(), "IRREVERSIBLE");
+
+        Throwable t = assertThrows(Throwable.class,
+                () -> runLoop(loopNode(List.of("sales_reset"), 3, "agent_answer", "agent_trace")),
+                "自定义写工具照样不得进 agent_loop —— 它是<b>无人值守</b>的自主循环，没有 Plan 确认兜着");
+        assertTrue(hasCode(t, WORKFLOW_DSL_INVALID.getCode()),
+                "应抛 WORKFLOW_DSL_INVALID，实际异常链：" + chain(t));
+        assertTrue(messages(t).contains("不可逆"),
+                "报错要说出自定义工具自己那列 risk_level 的中文描述，实际：" + messages(t));
+        verify(toolExecutor, never()).execute(any(), any(), any());
+    }
+
+    @Test
+    void loop_customToolWithBlankRisk_refusedAtCompileTime() {
+        stubCustomTool("risk_missing", ToolSourceEnum.DATA_INTERFACE.getSource(), null);
+
+        Throwable t = assertThrows(Throwable.class,
+                () -> runLoop(loopNode(List.of("risk_missing"), 3, "agent_answer", "agent_trace")));
+        assertTrue(hasCode(t, WORKFLOW_DSL_INVALID.getCode()), "实际异常链：" + chain(t));
+        assertTrue(messages(t).contains("高风险"),
+                "risk_level 缺失按 HIGH 兜（与 RiskLevel.parseOrHigh 同方向），实际：" + messages(t));
+    }
+
+    @Test
+    void loop_customReservedSource_refusedAtCompileTime() {
+        // FORM/SCRIPT 是 ToolSourceEnum 的预留位；登记入口只放行 DATA_INTERFACE，
+        // 故这一支只有绕过接口直接改库才走得到 —— 但真走到就得在<b>编译期</b>拦下：
+        // 放过去等于让自主循环每一步都失败，而失败原因藏在 observation 里，看图的人看不出是配置问题
+        stubCustomTool("form_writer", "FORM", "READ_ONLY");
+
+        Throwable t = assertThrows(Throwable.class,
+                () -> runLoop(loopNode(List.of("form_writer"), 3, "agent_answer", "agent_trace")));
+        assertTrue(hasCode(t, WORKFLOW_DSL_INVALID.getCode()), "实际异常链：" + chain(t));
+        assertTrue(messages(t).contains("FORM") && messages(t).contains("不可执行"),
+                "要点名是哪个来源不可执行 —— 报错是这条路径上唯一的线索，实际：" + messages(t));
+        verify(toolExecutor, never()).execute(any(), any(), any());
+    }
+
+    @Test
+    void loop_customReadOnlyTool_resultIsTruncated() throws Exception {
+        loopProperties.setToolResultMaxChars(50);
+        stubCustomTool("sales_daily_report", ToolSourceEnum.DATA_INTERFACE.getSource(), "READ_ONLY");
+        // 数据接口回多大平台无从静态断言 —— 这正是它进不了那个代码白名单的理由，故刻意造一个超长的
+        when(toolExecutor.execute(any(), eq("sales_daily_report"), any()))
+                .thenReturn(Map.of("rows", "x".repeat(500)));
+        when(aiModelApi.chat(any())).thenReturn(
+                resp("{\"type\":\"tool_calls\",\"calls\":[{\"tool\":\"sales_daily_report\",\"params\":{}}]}"),
+                resp("{\"type\":\"answer\",\"text\":\"数据太多\"}"));
+
+        Map<String, Object> state = runLoop(
+                loopNode(List.of("sales_daily_report"), 3, "agent_answer", "agent_trace"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> first = (Map<String, Object>) ((List<?>) state.get("agent_trace")).get(0);
+        String obs = String.valueOf(first.get("observations"));
+        assertTrue(obs.contains("已截断"),
+                "🔴 不截断的白名单待遇只给代码里 @AgentTool(truncateResult=false) 声明过的工具。实际：" + obs);
+        assertFalse(obs.contains("x".repeat(500)), "原文不该整段进上下文，实际：" + obs);
     }
 
     // ==================== ⑤ 调查目标的键名：goal 与 prompt 双认 ====================

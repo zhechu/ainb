@@ -1,7 +1,7 @@
 package cn.enlev.ainb.module.agent.framework.agent.core.loop;
 
 import cn.hutool.core.util.StrUtil;
-import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
 
@@ -28,7 +28,7 @@ import java.util.List;
 public class AgentLoopPrompt {
 
     @Resource
-    private AgentToolRegistry toolRegistry;
+    private AgentToolCatalog toolCatalog;
 
     /**
      * 组装 agent_loop 的 system prompt
@@ -77,8 +77,24 @@ public class AgentLoopPrompt {
     /**
      * 只渲染 {@code toolNames} 点名的那几个工具
      *
-     * <p>与规划器「列全量、按读写分栏」不同：这里逐个按名从注册表取定义，
-     * 取不到就跳过（编译期已校验过存在，跳过只是防御 —— 例如运行期工具被停用）。
+     * <p>与规划器「列全量、按读写分栏」不同：这里逐个按名从目录取定义，
+     * 取不到就跳过（编译期/发布期已校验过存在，跳过只是防御 —— 例如运行期工具被停用）。
+     *
+     * <p>🔴 取的是 {@link AgentToolCatalog}（内置 ∪ 自定义）而不是 {@code AgentToolRegistry}（B2）。
+     * 本方法是<b>两个</b>循环共用的 system prompt 渲染 —— {@code agent_loop} 节点走
+     * {@code AgentLoopGraphBuilder}，聊天走 {@code AgentChatToolLoop}。此前它只查 registry，
+     * 于是自定义工具即便被绑上来也<b>进不了 prompt</b>：闸放行了、模型却压根不知道有这个工具，
+     * 用户看到的就是「配了但 AI 从来不用它」，而且没有任何一处会提示。
+     * 这比发布期直接拒掉更坏 —— 拒掉至少 fail-loud。
+     *
+     * <p>⚠️ 自定义工具的 {@code description}/{@code paramsSchema} 是<b>库里的一行数据</b>，
+     * 与内置工具「代码里的常量」不同源，这里却<b>照样内联渲染、不套 {@code PromptDataFence}</b>。
+     * 这是跟着既有约定走的，不是漏了：{@code WorkflowDslPlannerPrompt#appendTools} 早在把
+     * {@code getEnabledToolDefList()} 的说明与参数混进同一份工具目录时就是这么渲染的
+     * （{@code - **key**（displayName）：description}），两处形状必须一致，否则模型在同一轮里
+     * 会看到「同一个工具在两份目录里一份被围栏、一份没有」。写这两列需要
+     * {@code agent:tool-def:create}，与 {@code persona} 不同（那是任意用户可改自己的），
+     * 故按「管理员配置」而非「外部输入」对待。
      */
     private void appendTools(StringBuilder sb, List<String> toolNames) {
         if (toolNames == null || toolNames.isEmpty()) {
@@ -86,13 +102,16 @@ public class AgentLoopPrompt {
             return;
         }
         for (String name : toolNames) {
-            AgentToolRegistry.ToolDefinition tool = toolRegistry.get(name);
+            AgentToolCatalog.ToolView tool = toolCatalog.resolve(name);
             if (tool == null) {
                 continue;
             }
-            sb.append("### ").append(tool.getName()).append('\n')
-                    .append(tool.getDescription()).append('\n');
-            String schema = tool.getParamsSchema();
+            sb.append("### ").append(tool.name()).append('\n')
+                    // 🔴 说明可能为空（自定义工具的 description 列没有 @NotBlank）：
+                    //    直接 append(null) 会在 prompt 里留下字面量 "null"，
+                    //    模型会把它当成工具说明的一部分读进去
+                    .append(StrUtil.blankToDefault(tool.description(), "（无说明）")).append('\n');
+            String schema = tool.paramsSchema();
             if (StrUtil.isNotBlank(schema)) {
                 sb.append("参数：\n").append(schema).append('\n');
             }

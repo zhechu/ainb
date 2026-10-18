@@ -237,7 +237,10 @@ enlev:
   captcha:
     enable: false # 本地环境，暂时关闭图片验证码，方便登录等接口的测试；
   security:
-    mock-enable: true
+    # 🔴 必须是 false。开着的话 Authorization 头填 mockSecret+userId（默认即 "test1"）
+    #    就能以 userId=1 超管通过 TokenAuthenticationFilter.mockLoginUser，不要密码也不要 Redis token。
+    #    TokenAuthenticationFilter 的注释自己写着「在线上环境下，一定要关闭该功能！！！」
+    mock-enable: false
   pay:
     order-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/order # 支付渠道的【支付】回调地址
     refund-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/refund # 支付渠道的【退款】回调地址

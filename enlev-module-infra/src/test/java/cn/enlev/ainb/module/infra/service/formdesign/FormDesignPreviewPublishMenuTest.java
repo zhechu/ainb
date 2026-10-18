@@ -85,7 +85,7 @@ public class FormDesignPreviewPublishMenuTest {
     }
 
     @Test
-    @DisplayName("首发：预演出 1 个组件菜单 + 7 个按钮权限，路径与权限串逐字可核")
+    @DisplayName("首发：预演出 1 个组件菜单 + 8 个按钮权限，路径与权限串逐字可核")
     void firstPublishPreviewsOneMenuAndSevenPermissions() {
         when(formDesignMapper.selectById(1L)).thenReturn(formDesign(null));
 
@@ -107,8 +107,11 @@ public class FormDesignPreviewPublishMenuTest {
         assertEquals(5, menu.getSort(), "reqVO 没给 menuSort，就该落回表单自己的 sort");
         assertEquals("ep:document", menu.getIcon());
 
-        // 🔴 7 个，一个都不能少。export/import 少了的表现是「按钮点了没反应」，
-        //    reference 少了的表现是「想收紧表单间关联时根本没有可授权的对象」
+        // 🔴 8 个，一个都不能少。export/import 少了的表现是「按钮点了没反应」，
+        //    reference 少了的表现是「想收紧表单间关联时根本没有可授权的对象」，
+        //    view-plain 少了的表现是「想收紧『谁能看脱敏字段明文』时没有可授权的对象」——
+        //    而它比其他几个更要紧：plain-field 端点的全部意义就是绕过脱敏，
+        //    没有这一行的话「能改数据」就永远等于「能看明文」，拆不开
         assertEquals(List.of(
                 "infra:form-design-run:employee:query",
                 "infra:form-design-run:employee:create",
@@ -116,14 +119,15 @@ public class FormDesignPreviewPublishMenuTest {
                 "infra:form-design-run:employee:delete",
                 "infra:form-design-run:employee:export",
                 "infra:form-design-run:employee:import",
-                "infra:form-design-run:employee:reference"),
+                "infra:form-design-run:employee:reference",
+                "infra:form-design-run:employee:view-plain"),
                 menu.getPermissions().stream()
                         .map(FormDesignPublishRespDTO.PermissionConfig::getPermission).toList());
         assertEquals(List.of("员工信息查询", "员工信息新增", "员工信息修改", "员工信息删除",
-                        "员工信息导出", "员工信息导入", "员工信息被引用"),
+                        "员工信息导出", "员工信息导入", "员工信息被引用", "员工信息查看明文"),
                 menu.getPermissions().stream()
                         .map(FormDesignPublishRespDTO.PermissionConfig::getName).toList());
-        assertEquals(List.of(1, 2, 3, 4, 5, 6, 7),
+        assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8),
                 menu.getPermissions().stream()
                         .map(FormDesignPublishRespDTO.PermissionConfig::getSort).toList());
     }

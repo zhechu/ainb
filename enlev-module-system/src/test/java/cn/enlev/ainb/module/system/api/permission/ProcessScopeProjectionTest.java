@@ -7,6 +7,7 @@ import cn.enlev.ainb.module.system.dal.mysql.permission.GrantMapper;
 import cn.enlev.ainb.module.system.dal.mysql.permission.ResourceMapper;
 import cn.enlev.ainb.module.system.enums.permission.ResourceTypeEnum;
 import cn.enlev.ainb.module.system.framework.permission.core.subject.SubjectKey;
+import cn.enlev.ainb.module.system.service.permission.GrantDecisionService;
 import cn.enlev.ainb.module.system.service.permission.ResourceServiceImpl;
 import jakarta.annotation.Resource;
 import org.junit.jupiter.api.DisplayName;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import cn.enlev.ainb.module.system.framework.permission.config.PermissionConfiguration;
 import cn.enlev.ainb.module.system.framework.permission.core.scan.CollapsedResourceLocator;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.List;
 
@@ -51,6 +53,9 @@ public class ProcessScopeProjectionTest extends BaseDbUnitTest {
     private ResourceMapper resourceMapper;
     @Resource
     private GrantMapper grantMapper;
+    /** 只为把 ResourceServiceImpl 装进上下文（它的写方法要驱逐资源链缓存），本类不验驱逐 */
+    @MockitoBean
+    private GrantDecisionService grantDecisionService;
 
     private Long givenProcessResource() {
         ResourceDO resource = new ResourceDO();

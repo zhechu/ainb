@@ -16,7 +16,7 @@ import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentSecurityGate
 import cn.enlev.ainb.module.agent.framework.agent.core.react.ReactJsonCodec;
 import cn.enlev.ainb.module.agent.framework.agent.core.security.PromptDataFence;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolExecutor;
-import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolRegistry;
+import cn.enlev.ainb.module.agent.framework.agent.core.tool.AgentToolCatalog;
 import cn.enlev.ainb.module.agent.framework.agent.core.tool.RiskLevel;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
 import cn.enlev.ainb.module.ai.api.model.dto.AiChatReqDTO;
@@ -126,7 +126,7 @@ public class AgentLoopGraphBuilder {
     @Resource
     private AgentToolExecutor toolExecutor;
     @Resource
-    private AgentToolRegistry toolRegistry;
+    private AgentToolCatalog toolCatalog;
     @Resource
     private AgentLoopPrompt loopPrompt;
     @Resource
@@ -202,17 +202,28 @@ public class AgentLoopGraphBuilder {
             if (StrUtil.isBlank(name)) {
                 continue;
             }
-            AgentToolRegistry.ToolDefinition def = toolRegistry.get(name);
+            AgentToolCatalog.ToolView def = toolCatalog.resolve(name);
             if (def == null) {
                 throw exception(WORKFLOW_DSL_INVALID,
-                        "agent_loop 节点(" + nodeId + ") 声明的工具(" + name + ")未登记");
+                        "agent_loop 节点(" + nodeId + ") 声明的工具(" + name + ")未登记："
+                                + "既不在内置工具注册表里，当前租户的「工具管理」页也没有它");
             }
-            // 🔴 读「声明」风险级 getDeclaredRisk()，而不是 ToolDefinition 上那两个走租户生效值的
-            //    isRequireConfirm()/getRisk()：agent_tool_override 一行数据就能把 IRREVERSIBLE
-            //    改写成 READ_ONLY（D11），改完这道闸就看不见写工具了 —— 而自主循环是<b>无人值守</b>的，
-            //    它的准入判据必须站在代码里搬不动的那一块上。
+            if (!def.executable()) {
+                // FORM / SCRIPT 是 ToolSourceEnum 的预留位，buildFunction 遇到它们抛
+                // AGENT_TOOL_SOURCE_UNSUPPORTED。登记入口只放行 DATA_INTERFACE，故这一支只有绕过接口
+                // 直接改库才走得到 —— 但真走到就得在编译期拦下：agent_loop 是<b>无人值守</b>的自主循环，
+                // 放过去等于让它在运行期每一步都失败、而失败原因藏在 observation 里
+                throw exception(WORKFLOW_DSL_INVALID,
+                        "agent_loop 节点(" + nodeId + ") 声明的工具(" + name + ") 来源("
+                                + def.source() + ")当前不可执行");
+            }
+            // 🔴 读「声明」风险级，而不是走租户生效值的那个（requireConfirm()/effectiveRisk()）：
+            //    agent_tool_override 一行数据就能把 IRREVERSIBLE 改写成 READ_ONLY（D11），
+            //    改完这道闸就看不见写工具了 —— 而自主循环是<b>无人值守</b>的，
+            //    它的准入判据必须站在代码里搬不动的那一块上。自定义工具没有覆盖表，
+            //    ToolView#declaredRisk() 就是它 risk_level 那一列。
             //    与 WorkflowDslValidator 的 V3 同口径（那边是本规则的收集式版本）。
-            RiskLevel declaredRisk = def.getDeclaredRisk() == null ? RiskLevel.HIGH : def.getDeclaredRisk();
+            RiskLevel declaredRisk = def.declaredRisk();
             if (declaredRisk.isRequireConfirm()) {
                 throw exception(WORKFLOW_DSL_INVALID,
                         "agent_loop 节点(" + nodeId + ") 只允许只读工具，(" + name + ")是写操作工具（声明风险等级 "
@@ -438,21 +449,26 @@ public class AgentLoopGraphBuilder {
             JSONObject params = call.getJSONObject("params");
             Map<String, Object> paramMap = params == null ? Map.of() : new LinkedHashMap<>(params);
 
-            // 🔴 运行期第二道只读闸：即便编译期已校验 tools[]，模型仍可能点名别的工具
-            AgentToolRegistry.ToolDefinition def = toolRegistry.get(toolName);
+            // 🔴 运行期第二道只读闸：即便编译期已校验 tools[]，模型仍可能点名别的工具。
+            //    取的是目录（内置 ∪ 自定义），与编译期那道、以及 AgentLoopPrompt 渲染的是同一份合流结果（B2）。
+            //    ⚠️ 这里<b>刻意不再判</b> {@code executable()}：能进 {@code spec.allowedTools()} 的键
+            //    一律已通过 {@link #resolveSpec} 的编译期闸，而模型点名的其它键会被下面第三道
+            //    「不在允许列表里」挡掉 —— 再加一道只是把同一个判断说第三遍。
+            AgentToolCatalog.ToolView def = toolCatalog.resolve(toolName);
             if (def == null) {
                 // 🔴 B2-3：这一行的 toolName <b>还没通过任何校验</b> —— 它是模型 JSON 里原样取出的字符串，
                 //    于是「把注入文字塞进 tool 字段」就能让它以<b>平台口吻</b>被回灌进 prompt
                 //    （observation 里未包裹的文字，按 CONTRACT 的说法就是平台自己说的话）。
                 //    中和掉尖括号即可：它只是个标识符，正常名字里没有尖括号，中和对合法名字是恒等的。
-                //    下面那两处（写工具 / 不在允许列表）<b>不需要</b>：能走到那里说明 toolRegistry.get 已命中，
-                //    名字必然是平台登记的常量。
+                //    下面那两处（写工具 / 不在允许列表）<b>不需要</b>：能走到那里说明目录已命中，
+                //    名字必然来自 {@code @AgentTool#name}（代码常量）或 {@code agent_tool_def.tool_key}
+                //    （保存时受 {@code ^[a-z][a-z0-9_]{1,63}$} 约束），都不可能带尖括号。
                 observation.append("- ").append(PromptDataFence.neutralize(toolName)).append("：该工具不存在\n");
                 continue;
             }
             // 同编译期那道闸：读声明风险级。这里是<b>最后一道</b>，且循环内没有 Plan 确认，
             // 一旦按生效值判定，一行 agent_tool_override 就能让模型无人值守地执行写操作（D11）
-            RiskLevel declaredRisk = def.getDeclaredRisk() == null ? RiskLevel.HIGH : def.getDeclaredRisk();
+            RiskLevel declaredRisk = def.declaredRisk();
             if (declaredRisk.isRequireConfirm()) {
                 observation.append("- ").append(toolName)
                         .append("：这是写操作工具，agent_loop 只能自动执行只读工具，不能调用它。")
@@ -482,8 +498,9 @@ public class AgentLoopGraphBuilder {
                 //    所以正确的改法是换名，不是引用常量（引用常量等于把提示词标签绑到 state 键上，
                 //    改键会静默改掉模型看到的措辞）。observation 也正是 ReAct 里这一步的名字。
                 observation.append("- ").append(toolName).append("：\n")
-                        // 白名单类工具不截断（截断清单 = 给模型「看似完整实则残缺」的白名单，它会照着编）
-                        .append(PromptDataFence.fence("tool_observation", def.isTruncateResult()
+                        // 白名单类工具不截断（截断清单 = 给模型「看似完整实则残缺」的白名单，它会照着编）。
+                        // 🔴 自定义工具恒可截断，理由见 ToolView#truncateResult
+                        .append(PromptDataFence.fence("tool_observation", def.truncateResult()
                                 ? truncate(resultText, spec.toolResultMaxChars()) : resultText))
                         .append('\n');
             } catch (Exception ex) {

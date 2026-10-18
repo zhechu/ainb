@@ -58,8 +58,11 @@ public class FormDesignApiImpl implements FormDesignApi {
     public static final String COLUMN_PROCESS_STATUS = "process_status";
     /**
      * process_instance_id 的最小长度。Flowable 的流程实例编号为雪花 ID 字符串，64 足够
+     *
+     * <p>🔴 public 是给 {@code DataModelApiImpl#getTableConstraints()} 用的：那条约束要连同
+     * 这个长度一起交出去，建表校验器才拦得住「列名对、长度不够」。这里再抄一个 64 就是第二份口径。
      */
-    private static final int PROCESS_INSTANCE_ID_MIN_LENGTH = 64;
+    public static final int PROCESS_INSTANCE_ID_MIN_LENGTH = 64;
     /**
      * 主库数据源编号。本期流程表单仅支持主库
      */

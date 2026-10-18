@@ -505,4 +505,154 @@ public class FormSaveDraftToolTest extends BaseMockitoUnitTest {
                 "这一格不是建议：不写死口气，模型会把它当成可选的装饰：" + schema);
     }
 
+    // ==================== binding 里的 jdbcType 必须是物理列的真值（B17） ====================
+
+    /**
+     * 🔴 钉的是修复前那个缺陷的<b>本体</b>：模型声明的 {@code jdbcType} 被原样写进
+     * {@code tableBinding.fieldMapping}，而模型<b>看不到物理列</b> —— 建表是上一步
+     * {@code datamodel_create} 干的，列类型由那边按受控词表定，这里是让模型对同一件事再猜一次。
+     *
+     * <p>两次猜测不一致时炸在运行期写库：{@code FormValueSerializer#resolveMode} 靠这一格决定
+     * 多选是存 JSON 串还是拼逗号串（只有 {@code JdbcTypeFamily.JSON} 才升级成 JSON 串），
+     * 于是 {@code 微生物,重金属} 被写进一个 json 列 ——
+     * {@code Data truncation: Invalid JSON text: "Invalid value." at position 0}，
+     * 界面上只有一句「服务器错误,请联系管理员!」。实测于表单 880510 / 表 {@code biz_lab_sample}。
+     */
+    @Test
+    public void testJdbcTypeComesFromPhysicalColumnNotFromModel() {
+        when(schemaValidator.canonicalType(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(schemaValidator.validateNewForm(any(), any())).thenReturn(new AgentValidateResult());
+        when(formDesignApi.createFormDesign(any())).thenReturn(1L);
+        stubPhysicalTable("biz_lab_sample", 11L,
+                column("test_items", true, "JSON"),
+                column("sample_name", false, "STRING"));
+
+        tool.execute(Map.of(
+                "name", "实验室样品登记",
+                "code", "lab_sample_register",
+                "mainTable", "biz_lab_sample",
+                "fields", List.of(
+                        // 模型把一个 json 列声明成 VARCHAR —— 正是实测那一次的入参
+                        Map.of("field", "test_items", "widget", "checkbox", "title", "检测项目",
+                                "jdbcType", "VARCHAR",
+                                "options", List.of(Map.of("label", "微生物", "value", "微生物"))),
+                        Map.of("field", "sample_name", "widget", "input", "title", "样品名称",
+                                "jdbcType", "VARCHAR"))));
+
+        JSONObject mapping = savedFieldMapping();
+        assertEquals("JSON", mapping.getJSONObject("test_items").getStr("jdbcType"),
+                "json 列必须写 JSON：写成 VARCHAR 会让多选拼成逗号串，MySQL 拒收整条 INSERT");
+        // 对照组：不是「无脑写 JSON」，而是逐列照物理类型。
+        // 少了它，把 resolveJdbcType 写成常量 "JSON" 也能让上一条绿
+        assertEquals("VARCHAR", mapping.getJSONObject("sample_name").getStr("jdbcType"),
+                "STRING 列的物理类型是 varchar，与模型声明的一致");
+    }
+
+    /**
+     * 词表<b>不在本模块抄一份</b>：换名字靠 {@code DataModelApi#getColumnTypeList()}。
+     *
+     * <p>所以词表里没有那个受控类型时只能退回声明值 —— 这条钉的是那个边界。
+     * 别把它「优化」成直接把受控类型名写进 binding：{@code STRING} 与 {@code LONG}
+     * 两个受控名在契约关键字表里<b>一个都不认</b>（{@code LONG} 的关键字是 {@code BIGINT}），
+     * 归到 null 族之后 {@code ValueLengthGuard} 的超长拦截会跟着失效。
+     */
+    @Test
+    public void testJdbcTypeFallsBackToDeclaredWhenWordTableLacksTheType() {
+        when(schemaValidator.canonicalType(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(schemaValidator.validateNewForm(any(), any())).thenReturn(new AgentValidateResult());
+        when(formDesignApi.createFormDesign(any())).thenReturn(1L);
+        stubPhysicalTable("biz_lab_sample", 11L, column("test_items", true, "JSON"));
+        // 词表里只有 STRING，没有 JSON
+        when(dataModelApi.getColumnTypeList()).thenReturn(List.of(word("STRING", "varchar")));
+
+        tool.execute(Map.of(
+                "name", "实验室样品登记",
+                "code", "lab_sample_register",
+                "mainTable", "biz_lab_sample",
+                "fields", List.of(Map.of("field", "test_items", "widget", "checkbox",
+                        "title", "检测项目", "jdbcType", "VARCHAR",
+                        "options", List.of(Map.of("label", "微生物", "value", "微生物"))))));
+
+        assertEquals("VARCHAR", savedFieldMapping().getJSONObject("test_items").getStr("jdbcType"),
+                "换不出 MySQL 类型名时沿用声明值，不能把受控类型名当 jdbcType 写进去");
+    }
+
+    /**
+     * 读不到物理列结构时整条建表单路径照常走通，jdbcType 退回声明值
+     *
+     * <p>🔴 fail-soft 是这里的硬要求：读结构只是「让 binding 更准」，
+     * 把它变成硬校验的话，表还没登记进数据模型时 AI 就建不出表单了 ——
+     * 而主表存在性另有 {@code validateMainTableExists} 那道硬校验管着。
+     */
+    @Test
+    public void testJdbcTypeFallsBackToDeclaredWhenStructureUnreadable() {
+        when(schemaValidator.canonicalType(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(schemaValidator.validateNewForm(any(), any())).thenReturn(new AgentValidateResult());
+        when(formDesignApi.createFormDesign(any())).thenReturn(1L);
+        when(dataModelApi.getDataModelList()).thenThrow(new RuntimeException("infra 无响应"));
+
+        tool.execute(Map.of(
+                "name", "实验室样品登记",
+                "code", "lab_sample_register",
+                "mainTable", "biz_lab_sample",
+                "fields", List.of(Map.of("field", "test_items", "widget", "checkbox",
+                        "title", "检测项目", "jdbcType", "VARCHAR",
+                        "options", List.of(Map.of("label", "微生物", "value", "微生物"))))));
+
+        assertEquals("VARCHAR", savedFieldMapping().getJSONObject("test_items").getStr("jdbcType"),
+                "读不到结构就沿用声明值 —— 这正是修复前的行为，不能因为读不到就建不出表单");
+    }
+
+    /**
+     * 受控列类型 → MySQL 类型名的词表
+     *
+     * <p>桩的这份<b>逐条照</b> {@code DataModelColumnTypeEnum}：真实运行时工厂读的是
+     * {@code getColumnTypeList()}，而那个接口的实现就是把这份枚举转出来。
+     * 抄在这里是测试桩 unavoidable 的一份副本 —— 它漂移了只会让本模块的测试变红，
+     * 不会让线上悄悄写错类型。
+     */
+    private static List<DataModelApi.ColumnTypeRespDTO> mysqlTypeWords() {
+        return List.of(word("STRING", "varchar"), word("TEXT", "text"), word("LONG_TEXT", "longtext"),
+                word("JSON", "json"), word("TINYINT", "tinyint"), word("INT", "int"),
+                word("LONG", "bigint"), word("DECIMAL", "decimal"), word("BOOLEAN", "bit"),
+                word("DATE", "date"), word("DATETIME", "datetime"));
+    }
+
+    private static DataModelApi.ColumnTypeRespDTO word(String type, String mysqlType) {
+        DataModelApi.ColumnTypeRespDTO dto = new DataModelApi.ColumnTypeRespDTO();
+        dto.setType(type);
+        dto.setMysqlType(mysqlType);
+        return dto;
+    }
+
+    private DataModelStructureRespDTO.ColumnDTO column(String name, boolean nullable, String columnType) {
+        DataModelStructureRespDTO.ColumnDTO col = column(name, nullable);
+        col.setColumnType(columnType);
+        return col;
+    }
+
+    /**
+     * 桩一张已登记进数据模型的物理表，连带那份列类型词表
+     */
+    private void stubPhysicalTable(String tableName, Long modelId,
+                                   DataModelStructureRespDTO.ColumnDTO... columns) {
+        DataModelApi.DataModelSimpleRespDTO model = new DataModelApi.DataModelSimpleRespDTO();
+        model.setId(modelId);
+        model.setTableName(tableName);
+        when(dataModelApi.getDataModelList()).thenReturn(List.of(model));
+        DataModelStructureRespDTO structure = new DataModelStructureRespDTO();
+        structure.setColumns(List.of(columns));
+        when(dataModelApi.getStructure(modelId)).thenReturn(structure);
+        when(dataModelApi.getColumnTypeList()).thenReturn(mysqlTypeWords());
+    }
+
+    /**
+     * 本次保存下来的 {@code tableBinding.fieldMapping}
+     */
+    private JSONObject savedFieldMapping() {
+        ArgumentCaptor<FormDesignSaveReqDTO> captor = ArgumentCaptor.forClass(FormDesignSaveReqDTO.class);
+        verify(formDesignApi).createFormDesign(captor.capture());
+        return JSONUtil.parseObj(captor.getValue().getTableBinding()).getJSONObject("fieldMapping");
+    }
+
 }

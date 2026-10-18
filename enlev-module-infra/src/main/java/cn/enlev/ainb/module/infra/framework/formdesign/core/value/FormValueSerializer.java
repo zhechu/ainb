@@ -102,7 +102,8 @@ public class FormValueSerializer {
      *
      * 绑定里的 {@code jdbcType} 用于修正契约的落库形态：多选这类 delimited 控件
      * 映射到 JSON 列时必须改存 JSON 串，见 {@link #resolveMode}。运行时写库路径
-     * 一律走本重载；两参版本只在拿不到绑定的场景（如单测）使用。
+     * 一律走本重载；两参版本只是拿不到绑定时的便捷入口 —— 给写库路径写单测时，
+     * 要桩的仍是<b>本重载</b>（桩错重载会被 STRICT_STUBS 判成 PotentialStubbingProblem）。
      *
      * @param formFieldsJson 表单字段规则 JSON
      * @param data           提交数据。本方法不修改入参
@@ -329,7 +330,19 @@ public class FormValueSerializer {
         return value;
     }
 
-    private String separator() {
+    /**
+     * storage=delimited 的列落库时用的分隔符，契约没声明时退回逗号
+     *
+     * <p>🔴 写入侧（拼串）、读取侧（拆数组）与<b>查询侧</b>必须用同一个值。
+     * 查询侧要用它是因为 {@code FIND_IN_SET} 只认逗号 ——
+     * 分隔符不是逗号时 {@code SqlBuilderSupport} 会换成边界匹配的写法。
+     *
+     * <p>所以这个方法是 public 的：让「退回逗号」这条兜底只存在于这一处。
+     * 查询侧再写一份 {@code isEmpty(sep) ? "," : sep} 的话，
+     * 将来改契约默认值就会只改到一半 —— 而写读两侧分隔符不一致的表现是
+     * 「存进去 3 项、读回来 2 项」，查询侧不一致的表现是「明明勾了却查不出来」。
+     */
+    public String separator() {
         String separator = contractRegistry.getDelimitedSeparator();
         // 契约里没声明时退回逗号：这是这类值的通行写法，也与 FIND_IN_SET 一致。
         // 真正的来源仍是契约，这里只是不让一个缺失的声明把写入整条路径卡死
