@@ -9,15 +9,14 @@ import java.util.List;
 /**
  * AI 助手的文档语料配置
  *
- * <p>⚠️ 语料在<b>前端仓库</b>里（`ainb-ui-admin-vue3/docs/`），而两个仓库是独立的、
- * 没有共享产物。后端要找到它，只能靠路径推断。
+ * <p>语料是<b>手册站的 markdown 源</b>（{@code xpy-blog/docs}），不抓线上 HTML：
+ * 线上抓回来要过 Tika，抽出的是纯文本、丢标题层级，切分质量明显更差；
+ * 而 markdown 源与线上产物同源同版本（{@code pnpm docs:build} 就是从它构建的）。
  *
- * <p>🔴 <b>不能写死相对层数</b>：工作目录随启动方式变 ——
- * `mvn -pl enlev-server spring-boot:run` 下是 `ainb/enlev-server`，
- * IDE 里常是 `ainb`，打成 jar 部署又是另一回事。
- * 实测第一版写 `../ainb-ui-admin-vue3/docs` 就解析到了
- * `ainb/ainb-ui-admin-vue3/docs`（不存在）。
- * 所以默认走<b>向上查找</b>，找不到再回落到配置值。
+ * <p>🔴 <b>不再向上探测目录</b>。第一版靠标记 {@code ainb-ui-admin-vue3/docs} 逐级向上找，
+ * 那个目录压根不存在，于是同步永久空转 —— 而空转<b>不报错</b>：接口返回 200、计数全是 0，
+ * 看着像「跑成功了、只是没文档」。这正是本平台头号缺陷「配了但不生效且无提示」的形状。
+ * 现在 {@code root-path} 必须显式配，没配就抛错。
  *
  * @author 走进新时代
  */
@@ -27,36 +26,53 @@ import java.util.List;
 public class AgentDocProperties {
 
     /**
-     * 文档根目录
+     * 文档根目录（手册仓库的 {@code docs/} 目录），<b>必填</b>
      *
-     * 留空时自动向上查找（推荐）。显式配置则直接使用，支持绝对路径 ——
-     * 部署环境里语料多半不跟代码放一起，那时就得显式配。
+     * 如 {@code C:/code/xpy-blog/docs}。留空则同步接口直接报错 —— 见类注释。
      */
     private String rootPath;
 
     /**
-     * 自动查找时的相对标记
-     *
-     * 从工作目录开始逐级向上，找到第一个存在 {@code <dir>/前端仓库名/docs} 的层级。
-     */
-    private String autoDetectMarker = "ainb-ui-admin-vue3/docs";
-
-    /**
-     * 向上查找的最大层数，防止一路找到磁盘根
-     */
-    private int autoDetectMaxDepth = 5;
-
-    /**
      * 要同步的子目录
      *
-     * 只收这两套手册：它们是写给<b>使用者</b>看的，质量高、含「常见坑」与「能力覆盖矩阵」。
-     * 不收 `docs/` 下的设计方案与执行记录 —— 那些是写给开发者的，
-     * 灌进去只会让 AI 回答问题时引用一堆内部决策过程，对用户没有意义。
+     * {@code guide} 是给使用者看的产品手册，{@code develop} 是给二开者看的开发手册。
+     * 两册都要：AI 助手的问题里「这个页面怎么配」与「这个扩展点在哪」各占一半。
      */
-    private List<String> directories = List.of("form-design-guide", "permission-guide");
+    private List<String> directories = List.of("guide", "develop");
+
+    /**
+     * 排除的相对路径（{@code **} 通配）
+     *
+     * <ul>
+     *   <li>{@code .generated/}、{@code .vitepress/}、{@code public/}：构建产物、站点配置与图片，不是正文</li>
+     *   <li>{@code develop/04-upstream/}：上游芋道的说明，对本平台的使用者没有意义，
+     *       灌进去只会让 AI 引用一堆「上游怎么做」来回答「本平台怎么用」</li>
+     * </ul>
+     */
+    private List<String> excludePatterns = List.of(
+            ".generated/**", ".vitepress/**", "public/**", "develop/04-upstream/**");
+
+    /**
+     * 手册站的公开地址前缀，用于把相对路径映射成可点链接
+     *
+     * <p>🔴 不写死域名：{@code doc.enlev.cn} 当前被云厂商拦截（备案/解封中），
+     * 换域名或先在测试环境验证时只改这一项，不用改代码。
+     */
+    private String baseUrl = "https://doc.enlev.cn";
+
+    /**
+     * 分片最大 token 数
+     *
+     * 手册页均长约 9.5K 字符（≈6K token），800 让一页切成 7~9 段，
+     * 每段大致对上一个小节。切太碎会丢上下文（「常见坑」的问题与答案被拆开就都没用了）。
+     */
+    private Integer segmentMaxTokens = 800;
 
     /**
      * 内置知识库的名称，作为幂等键 —— 重复同步不会建出一堆同名知识库
+     *
+     * <p>🔴 别改：它同时是 {@code ai_knowledge} 里那行的 {@code name}，改了等于另建一个库，
+     * 旧库和它已经向量化的段落会原地留着继续被召回。
      */
     private String knowledgeName = "平台产品手册（AI 助手内置）";
 
@@ -75,12 +91,5 @@ public class AgentDocProperties {
      * 「文档里明明写了却召回不到」—— 那比多召回几条噪声糟糕得多。
      */
     private Double similarityThreshold = 0.2;
-
-    /**
-     * 切分策略
-     *
-     * 这批文档本身就是问答式结构，按 markdown 标题切分能让每段自成语义。
-     */
-    private String splitStrategy = "markdown_qa";
 
 }

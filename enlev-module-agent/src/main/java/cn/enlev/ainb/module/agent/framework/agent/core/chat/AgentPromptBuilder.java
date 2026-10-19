@@ -149,6 +149,33 @@ public class AgentPromptBuilder {
     /** 当轮问题的排版标题 */
     private static final String QUESTION_LABEL = "问题：\n";
 
+    /** 每段前面的来源行前缀。🔴 与 {@link #SEGMENT_HEADING_PREFIX} 同属「排版」，不承担结构语义 */
+    private static final String SEGMENT_SOURCE_PREFIX = "【来源】";
+
+    /** 来源行里标题与地址各自的长度上限。正常手册标题二十来字、地址百来字符，超长的一律是脏数据 */
+    private static final int SOURCE_MAX_LENGTH = 200;
+
+    /**
+     * 引用要求 —— 挂在<b>用户消息</b>里，不挂在系统提示词里
+     *
+     * <h3>🔴 为什么不写进系统提示词（方案 N8 原先的写法，被否掉了）</h3>
+     * 两条理由，第一条是硬的：
+     * <ol>
+     *   <li><b>系统提示词不是本类能改的</b>。平台助手的 persona 来自 {@code agent_def} 里
+     *       {@code builtin=1} 那行，是管理员在「智能体管理」在线维护的<b>租户配置</b>；
+     *       自定义 Agent 的 persona 更是租户自己写的人设。往上面叠平台的引用要求，
+     *       等于用平台文字压过租户配置 —— 而 {@code AgentPromptBuilderTest} 有一条护栏
+     *       逐字钉住 {@code systemPrompt == persona + "\n\n" + CONTRACT}，正是守这件事。</li>
+     *   <li><b>没检索到片段时这句话是错的</b>。一段都没召回时要求模型「给出来源链接」，
+     *       只会诱导它编一个 —— 那比不给链接坏得多。挂在用户消息里，它就<b>只在真有来源时出现</b>
+     *       （见 {@link #hasAnySource}），且紧挨着那些来源，模型不用跨着几千 token 去关联。</li>
+     * </ol>
+     */
+    private static final String CITATION_NOTE = """
+            回答要求：上面每段开头的【来源】行标出了它的出处。凡用到某一段的内容，就在那句话后面标出出处 —— \
+            【来源】里给了地址的，用 markdown 链接（链接文字用标题、地址用那个地址）；只给了标题的，写出标题即可。\
+            同一段被多处引用只标第一次。没有【来源】行的段落不要编造出处，更不要给出任何猜测的地址。""";
+
     /** 历史轮助手消息后面回灌片段时的说明 */
     private static final String HISTORY_REFERENCE_NOTE =
             "\n\n（上一轮回答所依据的手册片段，供你继续追问时参考）\n";
@@ -278,8 +305,7 @@ public class AgentPromptBuilder {
         }
         StringBuilder sb = new StringBuilder(FRAME_MANUAL);
         appendSegments(sb, segments, LABEL_SEGMENT);
-        return sb.append('\n').append(QUESTION_LABEL)
-                .append(PromptDataFence.fence(LABEL_QUESTION, question)).toString();
+        return appendCitationNoteAndQuestion(sb, segments, question);
     }
 
     /**
@@ -293,25 +319,121 @@ public class AgentPromptBuilder {
     private String buildKnowledgeContent(String question, List<AiRagSegmentRespDTO> segments) {
         StringBuilder sb = new StringBuilder(FRAME_REFERENCE);
         appendSegments(sb, segments, LABEL_SEGMENT);
-        return sb.append('\n').append(QUESTION_LABEL)
+        return appendCitationNoteAndQuestion(sb, segments, question);
+    }
+
+    /**
+     * 收尾：可选的引用要求 + 问题
+     *
+     * <p>抽出来是为了让「引用要求只在真有来源时出现」这条判据只写一遍 ——
+     * 平台助手与自定义 Agent 两条路径共用，写两遍必然有一遍漏掉那个 {@code if}。
+     */
+    private static String appendCitationNoteAndQuestion(StringBuilder sb,
+                                                        List<AiRagSegmentRespDTO> segments, String question) {
+        sb.append('\n');
+        if (hasAnySource(segments)) {
+            sb.append(CITATION_NOTE).append('\n');
+        }
+        return sb.append(QUESTION_LABEL)
                 .append(PromptDataFence.fence(LABEL_QUESTION, question)).toString();
     }
 
     /**
-     * 逐段追加：排版标题 + 强围栏
+     * 这批片段里有没有<b>任何一个</b>能标出来的出处
+     *
+     * <p>🔴 判据直接复用 {@link #sourceLine}，不另写一条：二者一旦分叉，
+     * 就会出现「要求模型标出处、但一段来源行都没给它」—— 那时它只会编一个。
+     * 「segments 非空」与「有可标出处」不等价：用 {@code createDocumentByContent} 三参版
+     * 灌进自定义 Agent 专属知识库的文档，{@code url} 是 {@code local://<名>}（不是能点开的地址），
+     * 标题则从正文首个一级标题现算 —— 所以可能只有标题、也可能什么都没有。
+     */
+    private static boolean hasAnySource(List<AiRagSegmentRespDTO> segments) {
+        for (AiRagSegmentRespDTO segment : segments) {
+            if (!sourceLine(segment).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 一段的来源行：{@code 【来源】<标题> <地址>}，两者缺一就只写有的那个，都没有则返回空串
+     *
+     * <h3>🔴 为什么它<b>不进</b>围栏</h3>
+     * 围栏（{@link PromptDataFence}）划的是「这段是不可信数据」。来源行是<b>平台从库里查出来、
+     * 拼给模型看的元信息</b>，与 {@code 【片段N】} 同级 —— 放进数据段里反而会读成
+     * 「手册正文的一部分」，模型可能把它当内容复述出来。
+     *
+     * <h3>🔴 但标题与地址来自 DB，所以换行必须剥掉</h3>
+     * 本类的框标题<b>全部以 {@code \n} 结尾</b>（{@code 手册片段：\n}、{@code 问题：\n}、{@code 【片段N】\n}）。
+     * 剥掉换行与控制字符之后，标题/地址里无论写什么都拼不出一个「独立成行的框标题」，
+     * 也就伪造不出结构 —— 这与「{@code 【片段N】} 只是排版」是同一套保证，不是新增的信任假设。
+     *
+     * <h3>🔴 地址只认 http(s)</h3>
+     * 库里存着 {@code local://<文档名>} 这种「内容来自本地」的标记（三参版
+     * {@code createDocumentByContent} 写的），它<b>不是用户能点开的地址</b>。
+     * 把它递给模型，产出的就是一个点了没反应的死链 —— 比不给链接更坏。
+     */
+    private static String sourceLine(AiRagSegmentRespDTO segment) {
+        if (segment == null) {
+            return "";
+        }
+        String title = flatten(segment.getDocumentTitle());
+        String url = flatten(segment.getDocumentUrl());
+        if (url != null && !StrUtil.startWithAnyIgnoreCase(url, "http://", "https://")) {
+            url = null;
+        }
+        if (title == null && url == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(SEGMENT_SOURCE_PREFIX);
+        if (title != null) {
+            sb.append(title);
+        }
+        if (url != null) {
+            if (title != null) {
+                sb.append(' ');
+            }
+            sb.append(url);
+        }
+        return sb.append('\n').toString();
+    }
+
+    /** 压成一行：剥掉换行与其余控制字符，再限长。空白串返回 null，便于「两者缺一」的判断 */
+    private static String flatten(String value) {
+        if (StrUtil.isBlank(value)) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 0x20 && c != 0x7F) {
+                sb.append(c);
+            }
+        }
+        String flat = sb.toString().strip();
+        return flat.isEmpty() ? null : StrUtil.maxLength(flat, SOURCE_MAX_LENGTH);
+    }
+
+    /**
+     * 逐段追加：排版标题 + 来源行 + 强围栏
      *
      * <p>🔴 序号同时出现在两处、用途完全不同：
      * {@code 【片段1】} 是给人看的排版（可被数据伪造，但伪造了也只是落在围栏内部，撑不开结构）；
      * 定界符上的 {@code segment_1} 是<b>平台生成</b>的标签，且标签本身也过一遍中和
      * （见 {@link PromptDataFence#fence(String, String)}），所以标签这一侧也造不出结构。
      *
+     * <p>来源行放在标题之后、围栏之前，理由见 {@link #sourceLine}。
+     *
      * @param labelPrefix 标签前缀；当轮传 {@link #LABEL_SEGMENT}，历史回灌传 {@link #LABEL_HISTORY_SEGMENT}
      *                    —— 分开是为了让读日志的人一眼看出「这段是本轮检索的还是上一轮留下的」
      */
     private void appendSegments(StringBuilder sb, List<AiRagSegmentRespDTO> segments, String labelPrefix) {
         for (int i = 0; i < segments.size(); i++) {
+            AiRagSegmentRespDTO segment = segments.get(i);
             sb.append(SEGMENT_HEADING_PREFIX).append(i + 1).append(SEGMENT_HEADING_SUFFIX)
-                    .append(PromptDataFence.fence(labelPrefix + "_" + (i + 1), segments.get(i).getContent()))
+                    .append(sourceLine(segment))
+                    .append(PromptDataFence.fence(labelPrefix + "_" + (i + 1), segment.getContent()))
                     .append("\n\n");
         }
     }

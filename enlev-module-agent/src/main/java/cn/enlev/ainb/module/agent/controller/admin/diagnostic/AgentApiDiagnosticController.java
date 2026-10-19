@@ -115,6 +115,20 @@ public class AgentApiDiagnosticController {
         return success(docSyncService.planSync());
     }
 
+    @GetMapping("/doc-sync-status")
+    @Operation(summary = "上次同步的情况 + 库里现有文档数/段落数/已向量化段落数（现查）")
+    @PreAuthorize("@ss.hasPermission('agent:diagnostic:query')")
+    public CommonResult<cn.enlev.ainb.module.agent.service.knowledge.AgentDocSyncService.DocSyncStatus> docSyncStatus() {
+        return success(docSyncService.getSyncStatus());
+    }
+
+    @GetMapping("/doc-sync-verify")
+    @Operation(summary = "用几条固定问句实召回一次，验证灌进去的东西真能被查出来且带来源")
+    @PreAuthorize("@ss.hasPermission('agent:diagnostic:query')")
+    public CommonResult<cn.enlev.ainb.module.agent.service.knowledge.AgentDocSyncService.DocSyncVerify> docSyncVerify() {
+        return success(docSyncService.verify());
+    }
+
     @Data
     public static class StructureSummary {
         private String tableName;

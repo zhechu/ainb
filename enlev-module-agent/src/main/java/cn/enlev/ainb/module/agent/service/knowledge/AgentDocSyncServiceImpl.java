@@ -1,25 +1,47 @@
 package cn.enlev.ainb.module.agent.service.knowledge;
 
+import cn.enlev.ainb.module.agent.framework.agent.config.AgentDocProperties;
+import cn.enlev.ainb.module.ai.api.model.AiModelApi;
+import cn.enlev.ainb.module.ai.api.rag.AiRagApi;
+import cn.enlev.ainb.module.ai.api.rag.dto.AiRagSegmentRespDTO;
+import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
-import cn.enlev.ainb.module.agent.framework.agent.config.AgentDocProperties;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.util.PatternMatchUtils;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
+
+import static cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.enlev.ainb.module.agent.enums.ErrorCodeConstants.AGENT_DOC_ROOT_PATH_INVALID;
+import static cn.enlev.ainb.module.agent.enums.ErrorCodeConstants.AGENT_DOC_ROOT_PATH_MISSING;
 
 /**
  * 文档语料同步 Service 实现类
+ *
+ * <h3>三件事，缺一件就会「印着成功、其实没做」</h3>
+ * <ol>
+ *   <li><b>增量判据落在库里</b>（{@link AiRagApi#getDocumentContentHashes}）——
+ *       存进程内存的话重启即失效，之后每次重启都全量重灌、白花上千次 embedding 调用</li>
+ *   <li><b>删除也同步</b>（REMOVED 差集）—— 只增不删会留下僵尸文档，
+ *       它们照样被召回，AI 拿着已经不存在的手册页言之凿凿，给的链接点开还是 404</li>
+ *   <li><b>末尾轮询到收敛才报完成</b> —— 上游的切分与向量化是 {@code @Async} 的，
+ *       {@code createKnowledgeSegmentBySplitContentAsync} 的返回值<b>不是</b>完成信号</li>
+ * </ol>
  *
  * @author 走进新时代
  */
@@ -30,40 +52,84 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
     private static final String STATUS_ADDED = "ADDED";
     private static final String STATUS_CHANGED = "CHANGED";
     private static final String STATUS_UNCHANGED = "UNCHANGED";
+    /**
+     * 正文没变、但向量没灌全 ⟹ 要重灌
+     *
+     * <p>🔴 这个状态是「同步可重复跑」这句话成立的前提。增量判据是 hash，
+     * 而 embedding 失败（限速 429、超时）<b>不改变正文</b> —— 只靠 hash，
+     * 那批 {@code vector_id} 为空的段落永远不会被补上，重跑多少次都报 UNCHANGED。
+     *
+     * <p>处置上与 CHANGED 完全一样（先删后建），所以同步循环里不需要为它单开分支：
+     * {@code switch} 只显式列出「跳过」与「删除」，其余一律落到重灌那条路。
+     * 单独立一个名字只是为了让 {@code doc-sync-plan} 能把「语料真改了」和
+     * 「上次灌坏了」区分开报给运维。
+     */
+    private static final String STATUS_REEMBED = "REEMBED";
+    private static final String STATUS_REMOVED = "REMOVED";
+
+    /**
+     * 收敛轮询间隔。太短只是空转数据库，太长会让接口挂着不放
+     *
+     * <p>🔴 这三条刻意是<b>包级实例字段</b>而不是 {@code private static final}：
+     * 「超时不收敛时如实报 {@code settled=false}、绝不把『还在跑』说成『完成了』」是本次改造
+     * 最要紧的一条行为，而它必须能被单测覆盖 —— 若阈值写死成 5 分钟，验证它就得手工等 5 分钟，
+     * 于是没人验，回归时也不会有用例变红。单测把它们缩到毫秒级，生产走的就是下面这些默认值，
+     * <b>没有对外暴露任何配置项</b>（多一个旋钮就多一种配错的可能，而这三个值没有按环境调整的理由）。
+     */
+    long settlePollIntervalMs = 2000L;
+
+    /** 连续多少轮「段落数与已向量数都不变」才算稳定。1 轮不够 —— 异步池排队时会有假停顿 */
+    int settleStableRounds = 3;
+
+    /** 收敛总超时。108 篇 × 7 段 ≈ 750 次 embedding，按限速留足余量 */
+    long settleTimeoutMs = 300_000L;
+
+    /** 每灌多少篇打一行进度。108 篇不打日志的话，卡在哪一篇只能靠猜 */
+    private static final int PROGRESS_LOG_STEP = 10;
+
+    /** {@link AiModelApi#getEnabledModelList} 的向量模型类型 */
+    private static final int MODEL_TYPE_EMBEDDING = 5;
+
+    /** 召回自检的问句。都是手册里真写了答案的问题，命中不了就说明灌库或向量有问题 */
+    private static final List<String> VERIFY_QUERIES = List.of(
+            "怎么给角色授权某个页面的按钮权限",
+            "AI 助手回答时怎么带出手册来源链接",
+            "AI 流程编排里的知识检索节点怎么配",
+            "自定义工具怎么注册给智能体用",
+            "数据行权限（只能看自己的数据）怎么配",
+            "表单设计器怎么搭一个复杂表单",
+            "怎么新增一个业务模块（前后端）",
+            "单据编号规则怎么配置");
 
     @Resource
     private AgentDocProperties docProperties;
     @Resource
-    private cn.enlev.ainb.module.ai.api.rag.AiRagApi ragApi;
+    private AiRagApi ragApi;
     @Resource
-    private cn.enlev.ainb.module.ai.api.model.AiModelApi modelApi;
+    private AiModelApi modelApi;
 
     /**
-     * 上次同步时记录的 hash：相对路径 → contentHash
+     * 上次同步的诊断快照
      *
-     * ⚠️ 当前是<b>进程内</b>的，重启即失效（重启后所有文档都会被当成 ADDED）。
-     * 真正灌库时要落库，否则每次重启都会重新向量化一遍、白花 embedding 费用。
-     * 留到接上向量库那一步一起做 —— 现在存了也没有配套的「已灌库」事实可对照。
+     * <p>{@code volatile} 而不是加锁：它只在 {@link #doSync()} 末尾整体替换一次，
+     * 读侧拿到的是完整对象，不存在半更新。重启即空 —— 没为它建表，
+     * 因为它是诊断信息而不是业务事实（库里的文档数/段落数才是事实，那些现查）。
      */
-    private final Map<String, String> syncedHashes = new HashMap<>();
+    private volatile DocSyncStatus lastStatus;
+
+    // ========== planSync ==========
 
     @Override
     public DocSyncPlan planSync() {
         DocSyncPlan plan = new DocSyncPlan();
-        List<DocItem> documents = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
+        Path root = resolveRoot();
+        plan.setRootPath(root.toString());
 
-        Path root = resolveRoot(warnings);
-        plan.setRootPath(root == null ? "(未找到)" : root.toString());
-        if (root == null) {
-            plan.setDocuments(List.of());
-            plan.setWarnings(warnings);
-            return plan;
-        }
-
+        List<DocItem> scanned = new ArrayList<>();
         for (String dir : docProperties.getDirectories()) {
             Path dirPath = root.resolve(dir).normalize();
-            // 防目录穿越：配置项被改坏时不该让它读到仓库外的东西
+            // 防目录穿越：配置项被改坏时不该让它读到语料根之外的东西
             if (!dirPath.startsWith(root)) {
                 warnings.add("跳过越界目录：" + dir);
                 continue;
@@ -72,17 +138,51 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
                 warnings.add("子目录不存在，已跳过：" + dir);
                 continue;
             }
-            collectMarkdown(root, dirPath, documents, warnings);
+            collectMarkdown(root, dirPath, scanned, warnings);
         }
 
-        for (DocItem item : documents) {
-            String previous = syncedHashes.get(item.getPath());
+        // 库里的实况：文档名 → 清洗后正文的 sha256
+        Long knowledgeId = ragApi.findKnowledgeIdByName(docProperties.getKnowledgeName());
+        Map<String, String> existing = knowledgeId == null
+                ? Map.of()
+                : ragApi.getDocumentContentHashes(knowledgeId);
+        if (knowledgeId == null) {
+            warnings.add("知识库「" + docProperties.getKnowledgeName() + "」还没建出来，"
+                    + "所有文档都会按新增处理（同步时会自动建库）");
+        }
+
+        // 向量灌全了没有，是独立于 hash 的第二个判据：
+        // hash 只能回答「正文要不要重灌」，回答不了「上次灌的这一篇向量化成功了没有」
+        Set<String> unembedded = knowledgeId == null
+                ? Set.of()
+                : ragApi.listUnembeddedDocumentNames(knowledgeId);
+
+        for (DocItem item : scanned) {
+            String previous = existing.get(item.getPath());
             if (previous == null) {
                 item.setStatus(STATUS_ADDED);
             } else if (!previous.equals(item.getContentHash())) {
                 item.setStatus(STATUS_CHANGED);
+            } else if (unembedded.contains(item.getPath())) {
+                item.setStatus(STATUS_REEMBED);
             } else {
                 item.setStatus(STATUS_UNCHANGED);
+            }
+        }
+
+        // REMOVED 差集：库里有、这次没扫到的。改名与删页都落在这里
+        List<DocItem> documents = new ArrayList<>(scanned);
+        Set<String> scannedPaths = new HashSet<>();
+        for (DocItem item : scanned) {
+            scannedPaths.add(item.getPath());
+        }
+        for (String name : existing.keySet()) {
+            if (!scannedPaths.contains(name)) {
+                DocItem gone = new DocItem();
+                gone.setPath(name);
+                gone.setTitle(AgentDocMarkdownSanitizer.extractTitle(null, name));
+                gone.setStatus(STATUS_REMOVED);
+                documents.add(gone);
             }
         }
 
@@ -90,9 +190,30 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         plan.setAddedCount((int) documents.stream().filter(d -> STATUS_ADDED.equals(d.getStatus())).count());
         plan.setChangedCount((int) documents.stream().filter(d -> STATUS_CHANGED.equals(d.getStatus())).count());
         plan.setUnchangedCount((int) documents.stream().filter(d -> STATUS_UNCHANGED.equals(d.getStatus())).count());
+        plan.setReembedCount((int) documents.stream().filter(d -> STATUS_REEMBED.equals(d.getStatus())).count());
+        plan.setRemovedCount((int) documents.stream().filter(d -> STATUS_REMOVED.equals(d.getStatus())).count());
+        plan.setMarkdownQaCount((int) scanned.stream().filter(AgentDocSyncServiceImpl::looksLikeMarkdownQa).count());
         plan.setWarnings(warnings);
         return plan;
     }
+
+    /**
+     * 按上游 {@code AiKnowledgeSegmentServiceImpl#isMarkdownQaFormat} 的口径复算一遍
+     *
+     * <p>🔴 只用于<b>报告</b>，不参与实际切分 —— 那是上游自己在灌库时判的。
+     * 复算的价值是让人在同步前就看到「这批语料会被切成什么粒度」，
+     * 而不是灌完发现召回的段落莫名其妙。实测 108 篇只有 4 篇过线，
+     * 原因见 {@link AgentDocMarkdownSanitizer#toPublicUrl} 上那段注释。
+     */
+    private static boolean looksLikeMarkdownQa(DocItem item) {
+        if (item.getH2Count() < 2 || item.getCharCount() <= 0) {
+            return false;
+        }
+        int lines = item.getLineCount();
+        return lines > 0 && (double) item.getH2Count() / lines > 0.1;
+    }
+
+    // ========== doSync ==========
 
     @Override
     public DocSyncResult doSync() {
@@ -102,21 +223,17 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         result.setFailures(failures);
 
         DocSyncPlan plan = planSync();
-        if (plan.getDocuments() == null || plan.getDocuments().isEmpty()) {
-            failures.addAll(plan.getWarnings() == null ? List.of() : plan.getWarnings());
-            result.setDurationMs(System.currentTimeMillis() - begin);
-            return result;
-        }
 
         // 1. 选向量模型：取第一个可用的 type=5。
         //    没有就直接失败并说清楚 —— 灌库没有 embedding 是做不了的，
         //    不要静默跳过留下一个「空知识库」让人以为灌成功了
-        List<cn.enlev.ainb.module.ai.api.model.AiModelApi.AiModelSimpleRespDTO> embeddingModels =
-                modelApi.getEnabledModelList(5);
+        List<AiModelApi.AiModelSimpleRespDTO> embeddingModels =
+                modelApi.getEnabledModelList(MODEL_TYPE_EMBEDDING);
         if (embeddingModels.isEmpty()) {
             failures.add("没有可用的向量模型（type=5）。请在「AI 模型」里启用一个 embedding 模型，"
                     + "并确认它关联的密钥也是启用状态");
             result.setDurationMs(System.currentTimeMillis() - begin);
+            recordStatus(result, failures, begin, null);
             return result;
         }
         Long embeddingModelId = embeddingModels.get(0).getId();
@@ -128,83 +245,271 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
                 embeddingModelId, docProperties.getTopK(), docProperties.getSimilarityThreshold());
         result.setKnowledgeId(knowledgeId);
 
-        // 3. 逐篇同步
-        for (DocItem item : plan.getDocuments()) {
-            if (STATUS_UNCHANGED.equals(item.getStatus())) {
-                result.setSkippedCount(result.getSkippedCount() + 1);
-                continue;
+        // 3. 逐篇同步：UNCHANGED 跳过，REMOVED 删掉，其余（ADDED / CHANGED / REEMBED）先删后建
+        List<DocItem> documents = plan.getDocuments() == null ? List.of() : plan.getDocuments();
+        int done = 0;
+        for (DocItem item : documents) {
+            done++;
+            if (done % PROGRESS_LOG_STEP == 0 || done == documents.size()) {
+                log.info("[doSync][知识库({}) 进度 {}/{} 新增 {} 更新 {} 跳过 {} 删除 {} 失败 {}]",
+                        knowledgeId, done, documents.size(), result.getAddedCount(),
+                        result.getUpdatedCount(), result.getSkippedCount(),
+                        result.getRemovedCount(), failures.size());
             }
             try {
-                String content = readDocument(item);
-                if (content == null) {
-                    failures.add(item.getPath() + "：内容读取失败");
-                    continue;
+                switch (item.getStatus()) {
+                    case STATUS_UNCHANGED -> result.setSkippedCount(result.getSkippedCount() + 1);
+                    case STATUS_REMOVED -> {
+                        // 走 Service 删：它连带清段落与向量。只删文档记录的话，
+                        // 旧向量会永远留在库里被召回，指向一篇已经不存在的手册页
+                        int removed = ragApi.deleteDocumentByName(knowledgeId, item.getPath());
+                        result.setRemovedCount(result.getRemovedCount() + (removed > 0 ? 1 : 0));
+                        if (removed == 0) {
+                            failures.add(item.getPath() + "：标记为待删除，但库里没删掉任何记录");
+                        }
+                    }
+                    default -> {
+                        String sanitized = readSanitized(item.getPath());
+                        if (StrUtil.isBlank(sanitized)) {
+                            failures.add(item.getPath() + "：清洗后正文为空，已跳过");
+                            continue;
+                        }
+                        // 变更的先删旧的：只覆盖记录会在向量库里留下无主的旧向量
+                        int removed = ragApi.deleteDocumentByName(knowledgeId, item.getPath());
+                        ragApi.createDocumentByContent(knowledgeId, item.getPath(),
+                                item.getPublicUrl(), sanitized, docProperties.getSegmentMaxTokens());
+                        if (removed > 0) {
+                            result.setUpdatedCount(result.getUpdatedCount() + 1);
+                        } else {
+                            result.setAddedCount(result.getAddedCount() + 1);
+                        }
+                    }
                 }
-                // 变更的先删旧的：只覆盖记录会在向量库里留下无主的旧向量，
-                // 那些内容永远召回得到、却已经不存在了
-                int removed = ragApi.deleteDocumentByName(knowledgeId, item.getPath());
-                ragApi.createDocumentByContent(knowledgeId, item.getPath(), content);
-                if (removed > 0) {
-                    result.setUpdatedCount(result.getUpdatedCount() + 1);
-                } else {
-                    result.setAddedCount(result.getAddedCount() + 1);
-                }
-                syncedHashes.put(item.getPath(), item.getContentHash());
             } catch (Exception ex) {
+                // 单篇失败不中断：一篇坏文档不该让另外 107 篇灌不进去
                 log.warn("[doSync][文档({}) 同步失败]", item.getPath(), ex);
                 failures.add(item.getPath() + "：" + ex.getMessage());
             }
         }
+
+        // 4. 🔴 轮询到收敛才敢说「完成」
+        settle(result, knowledgeId);
+
         result.setDurationMs(System.currentTimeMillis() - begin);
-        log.info("[doSync][知识库({}) 新增 {} 更新 {} 跳过 {} 失败 {} 耗时 {}ms]",
-                knowledgeId, result.getAddedCount(), result.getUpdatedCount(),
-                result.getSkippedCount(), failures.size(), result.getDurationMs());
+        log.info("[doSync][知识库({}) 新增 {} 更新 {} 跳过 {} 删除 {} 失败 {} 段落 {}/{} 收敛({}) 耗时 {}ms]",
+                knowledgeId, result.getAddedCount(), result.getUpdatedCount(), result.getSkippedCount(),
+                result.getRemovedCount(), failures.size(), result.getEmbeddedSegmentCount(),
+                result.getSegmentCount(), result.isSettled(), result.getDurationMs());
+        recordStatus(result, failures, begin, knowledgeId);
         return result;
     }
 
-    /** 重新读一遍文件内容（planSync 只留了 hash，没留正文，避免把 110KB 全驻留在内存里） */
-    private String readDocument(DocItem item) {
-        try {
-            Path root = resolveRoot(new ArrayList<>());
-            return root == null ? null : Files.readString(root.resolve(item.getPath()), StandardCharsets.UTF_8);
-        } catch (IOException ex) {
-            return null;
+    /**
+     * 轮询段落数直到收敛
+     *
+     * <p>收敛的判据是两条同时成立：<b>已向量化数 == 段落总数</b>，且这两个数
+     * 连续 {@link #settleStableRounds} 轮不变。只看第一条会在「切分还没开始」时误判
+     * （那一刻两个数都是 0，相等）；只看第二条会在向量化刚跑完一批时提前收手。
+     *
+     * <p>超时不抛异常：文档已经灌进去了，抛异常会让人以为整次同步失败、再跑一遍。
+     * 如实报 {@code settled=false} 与两个计数，让调用方稍后查 {@link #getSyncStatus()}。
+     */
+    private void settle(DocSyncResult result, Long knowledgeId) {
+        long deadline = System.currentTimeMillis() + settleTimeoutMs;
+        int stable = 0;
+        int lastSegments = -1;
+        int lastEmbedded = -1;
+        while (true) {
+            int segments = ragApi.countSegments(knowledgeId);
+            int embedded = ragApi.countEmbeddedSegments(knowledgeId);
+            result.setSegmentCount(segments);
+            result.setEmbeddedSegmentCount(embedded);
+
+            if (segments == lastSegments && embedded == lastEmbedded) {
+                stable++;
+            } else {
+                stable = 0;
+                lastSegments = segments;
+                lastEmbedded = embedded;
+            }
+            if (segments > 0 && embedded == segments && stable >= settleStableRounds) {
+                result.setSettled(true);
+                return;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                result.setSettled(false);
+                result.setSettleNote(StrUtil.format(
+                        "等待 {}s 后仍未收敛：段落 {} 条，已向量化 {} 条（差 {} 条还召回不到）。"
+                                + "文档已入库，切分/向量化仍在后台跑，稍后查 doc-sync-status",
+                        settleTimeoutMs / 1000, segments, embedded, segments - embedded));
+                return;
+            }
+            sleep(settlePollIntervalMs);
         }
     }
 
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 把本次结果存成诊断快照；实况计数留给 {@link #getSyncStatus()} 现查 */
+    private void recordStatus(DocSyncResult result, List<String> failures, long begin, Long knowledgeId) {
+        DocSyncStatus status = new DocSyncStatus();
+        status.setSyncedInThisProcess(true);
+        status.setLastSyncAt(LocalDateTime.now());
+        status.setKnowledgeId(result.getKnowledgeId() != null ? result.getKnowledgeId() : knowledgeId);
+        status.setKnowledgeName(docProperties.getKnowledgeName());
+        status.setAddedCount(result.getAddedCount());
+        status.setUpdatedCount(result.getUpdatedCount());
+        status.setSkippedCount(result.getSkippedCount());
+        status.setRemovedCount(result.getRemovedCount());
+        status.setFailures(new ArrayList<>(failures));
+        status.setDurationMs(System.currentTimeMillis() - begin);
+        this.lastStatus = status;
+    }
+
+    // ========== getSyncStatus ==========
+
+    @Override
+    public DocSyncStatus getSyncStatus() {
+        DocSyncStatus snapshot = this.lastStatus;
+        DocSyncStatus status = new DocSyncStatus();
+        if (snapshot != null) {
+            status.setSyncedInThisProcess(true);
+            status.setLastSyncAt(snapshot.getLastSyncAt());
+            status.setAddedCount(snapshot.getAddedCount());
+            status.setUpdatedCount(snapshot.getUpdatedCount());
+            status.setSkippedCount(snapshot.getSkippedCount());
+            status.setRemovedCount(snapshot.getRemovedCount());
+            status.setFailures(snapshot.getFailures());
+            status.setDurationMs(snapshot.getDurationMs());
+        }
+        status.setKnowledgeName(docProperties.getKnowledgeName());
+        status.setRootPath(StrUtil.blankToDefault(docProperties.getRootPath(), null));
+        status.setBaseUrl(docProperties.getBaseUrl());
+
+        Long knowledgeId = snapshot != null && snapshot.getKnowledgeId() != null
+                ? snapshot.getKnowledgeId()
+                : ragApi.findKnowledgeIdByName(docProperties.getKnowledgeName());
+        status.setKnowledgeId(knowledgeId);
+        if (knowledgeId != null) {
+            List<String> names = ragApi.listDocumentNames(knowledgeId);
+            status.setDocumentCount(names == null ? 0 : names.size());
+            status.setSegmentCount(ragApi.countSegments(knowledgeId));
+            status.setEmbeddedSegmentCount(ragApi.countEmbeddedSegments(knowledgeId));
+        }
+        fillVectorFiles(status);
+        return status;
+    }
+
     /**
-     * 解析文档根目录
-     *     * 显式配置了就用配置；否则从工作目录逐级向上找标记目录。
+     * 列出 {@code SimpleVectorStore} 的落盘文件
      *
-     * <p>🔴 为什么不写死相对层数：工作目录随启动方式变 ——
-     * {@code mvn -pl enlev-server spring-boot:run} 下是 {@code ruoyi-vue-pro/enlev-server}，
-     * IDE 里常是 {@code ruoyi-vue-pro}。第一版写死 {@code ../} 就解析错了，
-     * 而且错得很隐蔽：目录不存在只会得到「0 篇文档」，不会报错。
+     * <p>路径口径抄自 {@code AiModelFactoryImpl#buildSimpleVectorStore}：
+     * {@code ${user.home}/vector_store/simple_<模型类名>.json}。
+     * 之所以要看这个文件而不是只看数据库 —— 段落行在 MySQL 里、向量在这个文件里，
+     * <b>两者可以不一致</b>：文件没落盘（进程被 kill、容器重建）时库里有段、召回恒为 0。
      */
-    private Path resolveRoot(List<String> warnings) {
-        // 1. 显式配置优先
-        if (StrUtil.isNotBlank(docProperties.getRootPath())) {
-            Path configured = Paths.get(docProperties.getRootPath()).toAbsolutePath().normalize();
-            if (Files.isDirectory(configured)) {
-                return configured;
-            }
-            warnings.add("配置的文档根目录不存在：" + configured + "（配置项 enlev.agent.doc.root-path）");
-            return null;
+    private void fillVectorFiles(DocSyncStatus status) {
+        File dir = new File(FileUtil.getUserHomePath(), "vector_store");
+        status.setVectorStoreDir(dir.getAbsolutePath());
+        File[] files = dir.listFiles();
+        if (files == null) {
+            status.setVectorFiles(List.of());
+            return;
         }
-        // 2. 向上查找标记目录
-        Path current = Paths.get("").toAbsolutePath().normalize();
-        String marker = docProperties.getAutoDetectMarker();
-        for (int depth = 0; depth <= docProperties.getAutoDetectMaxDepth() && current != null; depth++) {
-            Path candidate = current.resolve(marker).normalize();
-            if (Files.isDirectory(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
+        List<String> names = new ArrayList<>();
+        for (File file : files) {
+            names.add(file.getName() + " (" + FileUtil.readableFileSize(file.length()) + ")");
         }
-        warnings.add("未能自动找到文档目录（从 " + Paths.get("").toAbsolutePath().normalize()
-                + " 向上 " + docProperties.getAutoDetectMaxDepth() + " 层找 " + marker
-                + "）。请显式配置 enlev.agent.doc.root-path");
-        return null;
+        names.sort(String::compareTo);
+        status.setVectorFiles(names);
+    }
+
+    // ========== verify ==========
+
+    @Override
+    public DocSyncVerify verify() {
+        DocSyncVerify verify = new DocSyncVerify();
+        List<VerifyItem> items = new ArrayList<>();
+        verify.setItems(items);
+
+        Long knowledgeId = ragApi.findKnowledgeIdByName(docProperties.getKnowledgeName());
+        verify.setKnowledgeId(knowledgeId);
+        if (knowledgeId == null) {
+            for (String query : VERIFY_QUERIES) {
+                items.add(buildVerifyItem(query, List.of(), "NOT_SYNCED"));
+            }
+            verify.setAllHit(false);
+            verify.setSummary("知识库「" + docProperties.getKnowledgeName() + "」还不存在，请先执行 doc-sync");
+            return verify;
+        }
+
+        boolean allHit = true;
+        for (String query : VERIFY_QUERIES) {
+            List<AiRagSegmentRespDTO> segments;
+            try {
+                segments = ragApi.retrieve(knowledgeId, query, docProperties.getTopK(),
+                        docProperties.getSimilarityThreshold());
+            } catch (Exception ex) {
+                log.warn("[verify][问句({}) 召回失败]", query, ex);
+                items.add(buildVerifyItem(query, List.of(), "ERROR"));
+                allHit = false;
+                continue;
+            }
+            if (segments == null || segments.isEmpty()) {
+                items.add(buildVerifyItem(query, List.of(), "NO_HIT"));
+                allHit = false;
+                continue;
+            }
+            AiRagSegmentRespDTO top = segments.get(0);
+            // 🔴 命中了但没来源 = 需求 1 没做到：用户看到答案却点不进去核实
+            String verdict = StrUtil.isBlank(top.getDocumentUrl()) ? "NO_SOURCE" : "OK";
+            if (!"OK".equals(verdict)) {
+                allHit = false;
+            }
+            VerifyItem item = buildVerifyItem(query, segments, verdict);
+            item.setTopTitle(top.getDocumentTitle());
+            item.setTopUrl(top.getDocumentUrl());
+            item.setTopScore(top.getScore());
+            items.add(item);
+        }
+        verify.setAllHit(allHit);
+        long ok = items.stream().filter(i -> "OK".equals(i.getVerdict())).count();
+        verify.setSummary(StrUtil.format("{}/{} 条问句召回到了带来源的段落", ok, items.size()));
+        return verify;
+    }
+
+    private static VerifyItem buildVerifyItem(String query, List<AiRagSegmentRespDTO> segments, String verdict) {
+        VerifyItem item = new VerifyItem();
+        item.setQuery(query);
+        item.setHitCount(segments.size());
+        item.setVerdict(verdict);
+        return item;
+    }
+
+    // ========== 扫描与读取 ==========
+
+    /**
+     * 解析文档根目录：<b>只认显式配置</b>，未配或不合法直接抛错
+     *
+     * <p>🔴 为什么不再向上探测：第一版靠标记目录逐级向上找，那个目录压根不存在，
+     * 于是同步永久空转 —— 而空转<b>不报错</b>，接口返回 200、计数全是 0，
+     * 看着像「跑成功了、只是没文档」。这正是本平台头号缺陷「配了但不生效且无提示」的形状。
+     */
+    private Path resolveRoot() {
+        if (StrUtil.isBlank(docProperties.getRootPath())) {
+            throw exception(AGENT_DOC_ROOT_PATH_MISSING);
+        }
+        Path configured = Paths.get(docProperties.getRootPath()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(configured)) {
+            throw exception(AGENT_DOC_ROOT_PATH_INVALID, configured.toString());
+        }
+        return configured;
     }
 
     private void collectMarkdown(Path root, Path dirPath, List<DocItem> documents, List<String> warnings) {
@@ -214,17 +519,28 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
                     .sorted()
                     .toList();
             for (Path file : files) {
+                String relPath = root.relativize(file).toString().replace('\\', '/');
+                if (isExcluded(relPath)) {
+                    continue;
+                }
                 try {
-                    String content = Files.readString(file, StandardCharsets.UTF_8);
+                    String raw = Files.readString(file, StandardCharsets.UTF_8);
+                    String sanitized = AgentDocMarkdownSanitizer.sanitize(
+                            raw, relPath, docProperties.getBaseUrl());
                     DocItem item = new DocItem();
-                    item.setPath(root.relativize(file).toString().replace('\\', '/'));
-                    item.setTitle(resolveTitle(file, content));
-                    item.setContentHash(DigestUtil.sha256Hex(content));
-                    item.setCharCount(content.length());
-                    item.setEstimatedTokens(estimateTokens(content));
+                    item.setPath(relPath);
+                    item.setTitle(AgentDocMarkdownSanitizer.extractTitle(raw, relPath));
+                    item.setPublicUrl(AgentDocMarkdownSanitizer.toPublicUrl(relPath, docProperties.getBaseUrl()));
+                    // 🔴 hash 算的是<b>清洗后</b>的正文 —— 库里存的就是它，
+                    // 拿原文的 hash 去比会篇篇都算「变了」，等于每次都全量重灌
+                    item.setContentHash(DigestUtil.sha256Hex(sanitized));
+                    item.setCharCount(sanitized.length());
+                    item.setLineCount(countLines(sanitized));
+                    item.setH2Count(countH2(sanitized));
+                    item.setEstimatedTokens(estimateTokens(sanitized));
                     documents.add(item);
                 } catch (IOException ex) {
-                    warnings.add("读取失败：" + file + "（" + ex.getMessage() + "）");
+                    warnings.add("读取失败：" + relPath + "（" + ex.getMessage() + "）");
                 }
             }
         } catch (IOException ex) {
@@ -233,18 +549,52 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
     }
 
     /**
-     * 取标题：优先首个一级标题，回落文件名
+     * 重新读一遍并清洗
      *
-     * 文件名形如 {@code 09-常见坑.md}，去掉序号前缀更适合作为文档标题。
+     * <p>{@link #planSync()} 只留 hash 与计数、不留正文，是为了让 {@code doc-sync-plan}
+     * 这个诊断接口的响应体不至于一口气带上 1MB markdown。代价是这里再读一次盘 ——
+     * 百来篇、每篇万字符量级，可忽略。
      */
-    private String resolveTitle(Path file, String content) {
-        for (String line : StrUtil.split(content, '\n', 40, true, false)) {
-            if (line.startsWith("# ")) {
-                return line.substring(2).trim();
+    private String readSanitized(String relPath) {
+        try {
+            String raw = Files.readString(resolveRoot().resolve(relPath), StandardCharsets.UTF_8);
+            return AgentDocMarkdownSanitizer.sanitize(raw, relPath, docProperties.getBaseUrl());
+        } catch (IOException ex) {
+            log.warn("[readSanitized][文档({}) 读取失败]", relPath, ex);
+            return null;
+        }
+    }
+
+    /** {@code excludePatterns} 走 Spring 的简单通配（{@code *} 可跨路径分隔符） */
+    private boolean isExcluded(String relPath) {
+        List<String> patterns = docProperties.getExcludePatterns();
+        if (patterns == null || patterns.isEmpty()) {
+            return false;
+        }
+        return PatternMatchUtils.simpleMatch(patterns.toArray(new String[0]), relPath);
+    }
+
+    private static int countLines(String content) {
+        if (content.isEmpty()) {
+            return 0;
+        }
+        int lines = 1;
+        for (int i = 0; i < content.length(); i++) {
+            if (content.charAt(i) == '\n') {
+                lines++;
             }
         }
-        String name = file.getFileName().toString().replaceAll("\\.md$", "");
-        return name.replaceFirst("^\\d+[-_]", "");
+        return lines;
+    }
+
+    private static int countH2(String content) {
+        int count = 0;
+        for (String line : content.split("\n", -1)) {
+            if (line.stripLeading().startsWith("## ")) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -253,7 +603,7 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
      * 中文按 1 字≈1 token、其余按 4 字符≈1 token。
      * <b>只用于评估灌库成本量级</b>，不作计费依据 —— 真实计费一律以厂商回传的 usage 为准。
      */
-    private int estimateTokens(String content) {
+    private static int estimateTokens(String content) {
         int chinese = 0;
         int other = 0;
         for (int i = 0; i < content.length(); i++) {

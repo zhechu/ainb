@@ -253,6 +253,13 @@ enlev:
   wxa-subscribe-message:
     miniprogram-state: developer # 跳转小程序类型：开发版为 “developer”；体验版为 “trial”为；正式版为 “formal”
   tencent-lbs-key: TVDBZ-TDILD-4ON4B-PFDZA-RNLKH-VVF6E # QQ 地图的密钥 https://lbs.qq.com/service/staticV2/staticGuide/staticDoc
+  agent:
+    doc: # AI 助手内置知识库【平台产品手册（AI 助手内置）】的语料来源，详见 AgentDocProperties
+      # 🔴 必填。留空时 doc-sync / doc-sync-plan 会直接报错（不是「同步成功、0 篇」）——
+      #    第一版靠标记目录向上探测，探测必然落空且不报错，于是知识库永久空转，
+      #    而接口返回 200、计数全是 0，看着像「跑成功了、只是没文档」。
+      #    指向手册仓库（xpy-blog）的 docs 目录；本机路径按实际克隆位置改。
+      root-path: C:/code/xpy-blog/docs
 
 justauth:
   enabled: true

@@ -9334,7 +9334,7 @@ CREATE TABLE `ai_knowledge_document`  (
   `knowledge_id` bigint NOT NULL COMMENT '知识库编号',
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '文档名称',
   `url` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '文件 URL',
-  `content` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '内容',
+  `content` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '内容',
   `content_length` int NOT NULL COMMENT '字符数',
   `tokens` int NOT NULL COMMENT 'token 数量',
   `segment_max_tokens` int NOT NULL COMMENT '分片最大 Token 数',

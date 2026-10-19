@@ -34,6 +34,32 @@ public class AiRagSegmentRespDTO {
     private String documentName;
 
     /**
+     * 文档的公开地址，如 {@code https://doc.enlev.cn/guide/01-system/user}
+     *
+     * <p>取自 {@code ai_knowledge_document.url}。有它，引用才是<b>可点</b>的 ——
+     * 光给一个标题，用户还得自己去站内搜；给了链接，「答案有出处、能自己核对」这句话才成立。
+     *
+     * <p>🔴 前端渲染成 {@code <a href>} 前<b>必须自己再校验一道</b>协议与主机白名单：
+     * 这个值最终来自灌库时写入的字符串，一旦库被污染，{@code javascript:} 或站外地址就会顺着这里
+     * 变成前端的一个 XSS / 开放重定向面。后端给了值不等于前端可以无条件信。
+     *
+     * <p>取不到时为 null（文档不是从手册同步来的，比如管理员在界面上手建的），前端据此退化成纯文本。
+     */
+    private String documentUrl;
+
+    /**
+     * 文档标题，如「用户管理 ★」
+     *
+     * <p>🔴 <b>这一列库里没有</b> —— {@code ai_knowledge_document} 只有 name/url/content，
+     * 加列要改上游 DO 且要跑一次 DDL（prod 漏跑就是「配了但不生效」）。所以它是<b>现算</b>的：
+     * 取 {@code content} 的首个一级标题。回填发生在 {@code AiRagApiImpl#fillDocumentName}，
+     * 那里本来就为取 {@code documentName} 批量查了整行（含 content），故不多打一次库、不多传一个字节。
+     *
+     * <p>代价是标题永远与正文一致（改文档就改标题，不会漂）；取不到时回落成 {@code documentName}。
+     */
+    private String documentTitle;
+
+    /**
      * 知识库编号
      */
     private Long knowledgeId;

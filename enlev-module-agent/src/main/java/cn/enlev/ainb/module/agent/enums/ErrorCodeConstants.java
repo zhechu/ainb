@@ -849,4 +849,28 @@ public interface ErrorCodeConstants {
     ErrorCode AGENT_PROMPT_TEMPLATE_CASE_INTENT_INVALID = new ErrorCode(1_041_011_002,
             "期望分型({})不合法，只能是 CHAT、BUILD，或留空表示「两种都算对」");
 
+    // ========== 文档语料同步 1-041-012-000（手册知识库，2026-10-19）==========
+    // enlev.agent.doc.root-path 指向手册仓库的 docs/ 目录。它是内置知识库唯一的语料来源，
+    // 配错的表现是「同步返回 200、文档数 0」—— 与「跑成功了、只是恰好没文档」在界面上无法区分，
+    // 所以这两种情况都必须抛错，不能降级成警告。
+
+    /**
+     * 文档语料根目录未配置
+     *
+     * <p>🔴 第一版靠标记目录逐级向上探测，探测必然落空（那个标记目录压根不存在），
+     * 于是同步永久空转且不报错 —— 正是本平台头号缺陷「配了但不生效且无提示」的形状。
+     * 现在改成必填：没配就抛这条，让人一眼知道要去配什么。
+     */
+    ErrorCode AGENT_DOC_ROOT_PATH_MISSING = new ErrorCode(1_041_012_000,
+            "文档语料根目录未配置，请设置 enlev.agent.doc.root-path（手册仓库的 docs 目录）");
+
+    /**
+     * 文档语料根目录不是一个存在的目录
+     *
+     * <p>与 {@link #AGENT_DOC_ROOT_PATH_MISSING} 分开报错，是为了区分「忘了配」与「配错了路径」——
+     * 后者在 Windows 上尤其常见（盘符、反斜杠、相对路径随启动方式变化）。
+     */
+    ErrorCode AGENT_DOC_ROOT_PATH_INVALID = new ErrorCode(1_041_012_001,
+            "文档语料根目录({})不存在或不是目录，请检查 enlev.agent.doc.root-path");
+
 }

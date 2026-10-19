@@ -107,7 +107,9 @@ public class KnowledgeRetrievalNodeExecutor implements NodeExecutor {
         // 只取各段 content，写成 List<String>（JSON 可序列化、可直接模板进 prompt）
         List<String> contents = new ArrayList<>();
         // 引用出处（增量16C）：仅当配了 citationsVar 才写，字段名逐字对齐 AiRagSegmentRespDTO
-        // （id/documentId/documentName/knowledgeId/content/score），故下游与聊天侧能直接反序列化复用。
+        // （id/documentId/documentName/knowledgeId/content/score/documentUrl/documentTitle），
+        // 故下游与聊天侧能直接反序列化复用。🔴 加这两个字段时两边要一起改：
+        // 聊天侧的「参考资料」chip 要拿 documentUrl 渲染成可点链接，缺了它就退化成纯文本。
         String citationsVar = node.configStr("citationsVar");
         List<Map<String, Object>> citations = new ArrayList<>();
         boolean wantCitations = citationsVar != null && !citationsVar.isEmpty();
@@ -125,6 +127,8 @@ public class KnowledgeRetrievalNodeExecutor implements NodeExecutor {
                     c.put("knowledgeId", seg.getKnowledgeId());
                     c.put("content", seg.getContent());
                     c.put("score", seg.getScore());
+                    c.put("documentUrl", seg.getDocumentUrl());
+                    c.put("documentTitle", seg.getDocumentTitle());
                     citations.add(c);
                 }
             }
