@@ -35,7 +35,7 @@
 
 ## 🐶 新手必读
 
-* **在线演示**：<https://demo.enlev.cn>（域名备案中，不影响访问）
+* **在线演示**：<https://demo.enlev.cn>
 * **官方文档**：<https://doc.enlev.cn> —— 使用手册 79 页 + 开发手册 40 页，含 316 张截图与演示账号
 * **后端仓库**：`ainb`（本仓库），Java 17 + Spring Boot 3.5 + Maven 多模块单体
 * **前端仓库**：`ainb-ui-admin-vue3`，Vue 3.5 + Vite 8 + TypeScript 6 + Element Plus
@@ -81,7 +81,7 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 * **可观测**：Druid SQL 监控、Redis 监控、Java 监控、访问日志与错误日志、操作日志与登录日志
 * **代码生成**：106 个 `.vm` 模板，一键生成 Java / Vue / SQL / 接口文档，支持单表、树表、主子表
 
-> **上游与改名**：本仓库派生自 [ruoyi-vue-pro](https://gitee.com/zhijiantianya/ruoyi-vue-pro)（MIT，Copyright (c) 芋道源码），已整体改名 —— 包名 `cn.iocoder.yudao` → `cn.enlev.ainb`，构件前缀 `yudao-` → `enlev-`，产品名「启凌智搭」。仓库里残留的上游文档与 `yudao` 字样**只作参考，不要把命名改回去**。
+> **上游与改名**：本仓库派生自 [ruoyi-vue-pro](https://gitee.com/zhijiantianya/ruoyi-vue-pro)（MIT，Copyright (c) 芋道源码），已整体改名 —— 包名 `cn.iocoder.yudao` → `cn.enlev.ainb`，构件前缀 `yudao-` → `enlev-`，产品名「启凌智搭」。
 
 ---
 
@@ -91,7 +91,6 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | --- | --- | --- |
 | **ainb**（本仓库） | Java 17 + Spring Boot 3.5 + Maven | 后端服务，端口 48080，产物 `enlev-server.jar` |
 | **ainb-ui-admin-vue3** | Vue 3.5 + Vite 8 + Element Plus | 管理后台前端，884 个 `.vue` + 597 个 `.ts` |
-| **xpy-blog** | VitePress | 文档站，部署在 <https://doc.enlev.cn>，同时是 AI 助手内置知识库的语料来源 |
 
 模块依赖是**单向**的：`agent → {ai, infra, bpm, system}`，且只调它们的 `api/` 包；没有任何模块反向依赖 agent（由 `AgentArchitectureTest#testOnlyDependOnApiLayer` 钉住）。agent 因此是严格的叶子模块 —— 这条约束不是洁癖，是因为**绕过 `api/` 直连 Service 就等于绕过行级权限**。
 
@@ -263,10 +262,7 @@ SQL 在 `sql/mysql/`：
 | --- | --- |
 | `ainb-init.sql` | **主初始化脚本**（≈67 MB）：本项目全量表结构 + 菜单 + 演示数据 |
 | `ruoyi-vue-pro.sql` | 上游芋道基线（48 张表） |
-| `ai-2026-04-16.sql` | AI 域增量 |
-| `bpm-2026-04-18.sql` | 工作流域增量 |
 | `quartz.sql` | Quartz 定时任务表 |
-| `im-2026-06-20.sql` | IM 域；模块不在编译范围内，导不导都不影响启动 |
 
 ```bash
 mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 \
@@ -427,7 +423,7 @@ mvn -q -pl enlev-module-system -am -DskipTests compile
 
 ![AI 读数据同样受行级权限约束](.image/agent-safe.jpeg)
 
-**内置知识库**：AI 助手有一个「平台产品手册（AI 助手内置）」知识库，语料是手册仓库 `xpy-blog/docs` 的 markdown 源。`enlev.agent.doc.root-path` **必须显式配置**（如 `C:/code/xpy-blog/docs`），留空则同步接口直接报错（`AGENT_DOC_ROOT_PATH_MISSING`）；`base-url` 默认 `https://doc.enlev.cn`，用于把相对路径映射成可点链接。同步走诊断端点 `POST /doc-sync`，配 `doc-sync-plan` / `doc-sync-status` / `doc-sync-verify` 三个查询端点，**刻意不做定时 job**（语料只随版本变）。
+**内置知识库**：AI 助手有一个「平台产品手册（AI 助手内置）」知识库，语料是手册仓库的 markdown 源。`enlev.agent.doc.root-path` **必须显式配置**（如 `/`），留空则同步接口直接报错（`AGENT_DOC_ROOT_PATH_MISSING`）；`base-url` 默认 `https://doc.enlev.cn`，用于把相对路径映射成可点链接。同步走诊断端点 `POST /doc-sync`，配 `doc-sync-plan` / `doc-sync-status` / `doc-sync-verify` 三个查询端点，**刻意不做定时 job**（语料只随版本变）。
 
 ### AI 域（`enlev-module-ai`）
 
@@ -456,13 +452,11 @@ Flowable 8，`database-schema-update: true`、`history-level: audit`、`check-pr
 
 2. 🔴 **改了代码生成模板必须重新打包**：`.vm` 嵌在 `BOOT-INF/lib/enlev-module-infra-*.jar` 内，由 `CodegenEngine` 从 classpath 读，改完刷新页面不生效。只改 infra 时可以 `mvn package -pl enlev-module-infra,enlev-server -am -DskipTests` 省时间。
 
-3. **判断某功能是上游自带还是本项目定制**，看 [内置功能](#-内置功能) 的 ★ 标记与「核心能力详解」一节，不要凭对 yudao 的记忆下结论。
+3. **判断某功能是上游自带还是本项目定制**，看 [内置功能](#-内置功能) 的 ★ 标记与「核心能力详解」一节，不要凭记忆下结论。
 
-4. **两个仓库都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。手册语料在独立的 `xpy-blog` 仓库，通过 `enlev.agent.doc.root-path` 指过去。
+4. **两个仓库都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。手册语料在独立的仓库，通过 `enlev.agent.doc.root-path` 指过去。
 
-5. **产物纪律**：`_logs/`、`_evidence/`、`target/`、`token.txt` 一律不进 git。**永远不要用 `git add -A` / `git add .`**，按文件名逐个 add —— `_logs/` 里的后端日志原样包含匿名 webhook 打进来的完整请求体，其中可能有用于注入实测的不可信载荷，误入库等于把提示注入样本永久写进 git 历史。
-
-6. **提交信息格式**（非标准，照抄）：`type（范围）：中文描述`，用**全角括号与全角冒号**。type 取 `feat` / `fix` / `refactor` / `chore` / `docs`，范围用中文（如 `系统`、`平台`、`表单`）。
+5. **提交信息格式**（非标准，照抄）：`type（范围）：中文描述`，用**全角括号与全角冒号**。type 取 `feat` / `fix` / `refactor` / `chore` / `docs`，范围用中文（如 `系统`、`平台`、`表单`）。
 
 ---
 
@@ -592,7 +586,7 @@ location /admin-api/ {
 
 ## 📚 文档
 
-产品手册与开发手册部署在 <https://doc.enlev.cn>（源在独立仓库 `xpy-blog`，VitePress 静态站，构建后无任何服务端依赖）：
+产品手册与开发手册部署在 <https://doc.enlev.cn>：
 
 | 想了解 | 去哪 |
 | --- | --- |
@@ -624,7 +618,7 @@ location /admin-api/ {
 
 ### [yudao-ui-admin-vue3](https://gitee.com/yudaocode/yudao-ui-admin-vue3) · 芋道源码
 
-本项目的**前端底座**（见兄弟仓库 `ainb-ui-admin-vue3`）。它基于 Vue 3 + Vite + Element Plus 提供了一套完整的管理后台前端方案：动态路由与按钮级权限、多租户切换、完善的国际化、二次封装的通用组件与 hooks、丰富的业务示例。启凌智搭的资源授权页、低代码设计器、Agent 对话界面都建在这套骨架之上。感谢 yudao-ui-admin-vue3 全体贡献者。
+本项目的**前端底座**（`ainb-ui-admin-vue3`）。它基于 Vue 3 + Vite + Element Plus 提供了一套完整的管理后台前端方案：动态路由与按钮级权限、多租户切换、完善的国际化、二次封装的通用组件与 hooks、丰富的业务示例。启凌智搭的资源授权页、低代码设计器、Agent 对话界面都建在这套骨架之上。感谢 yudao-ui-admin-vue3 全体贡献者。
 
 ### [form-create](https://github.com/xaboy/form-create) · xaboy
 
@@ -640,7 +634,7 @@ location /admin-api/ {
 
 ## 📄 许可证
 
-本项目以 **[MIT 协议](./LICENSE)** 开源，Copyright (c) 2026 启凌智搭。
+本项目以 **[MIT 协议](./LICENSE)** 开源，Copyright (c) 2026 启凌。
 
 个人与企业可 100% 免费使用，可自由复制、修改、分发，也可用于商业用途。本项目派生自上游 MIT 项目并内嵌 MIT 协议的第三方源码副本，完整归属见 [🙏 鸣谢](#-鸣谢)。
 
