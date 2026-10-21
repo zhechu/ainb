@@ -16,7 +16,6 @@
         <module>enlev-module-system</module>
         <module>enlev-module-infra</module>
         <module>enlev-module-bpm</module>
-<!--                <module>enlev-module-im</module>-->
         <module>enlev-module-ai</module>
         <module>enlev-module-agent</module>
     </modules>
