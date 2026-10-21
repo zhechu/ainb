@@ -23,10 +23,12 @@ public class BannerApplicationRunner implements ApplicationRunner {
             log.info("\n----------------------------------------------------------\n\t" +
                             "项目启动成功！\n\t" +
                             "接口文档: \t{} \n\t" +
-                            "开发文档: \t{} \n\t" +
+                            "使用手册: \t{} \n\t" +
+                            "开发手册: \t{} \n\t" +
                             "----------------------------------------------------------",
                     "http://127.0.0.1:48080/api-doc/",
-                    "http://127.0.0.1:48080");
+                    "https://doc.enlev.cn",
+                    "https://doc.enlev.cn/develop");
         });
     }
 

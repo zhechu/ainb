@@ -8,6 +8,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.stereotype.Component;
 
@@ -70,6 +71,9 @@ public class FormDesignExtensionRegistry {
      *
      * 用 List 而不是 Map：同一个 formCode 允许有多个实现，按 @Order 串行执行。
      */
+    @Value("${enlev.mode:public}")
+    private String enlevMode;
+
     @Autowired(required = false)
     private List<FormDesignExtension> extensions = Collections.emptyList();
 
@@ -83,6 +87,10 @@ public class FormDesignExtensionRegistry {
 
     @PostConstruct
     public void init() {
+        if (!"professional".equals(enlevMode)) {
+            log.info("[init][enlev.mode={} 非 professional，跳过服务端扩展点加载]", enlevMode);
+            return;
+        }
         Map<String, List<FormDesignExtension>> map = new LinkedHashMap<>();
         for (FormDesignExtension extension : extensions) {
             String code = extension.formCode();

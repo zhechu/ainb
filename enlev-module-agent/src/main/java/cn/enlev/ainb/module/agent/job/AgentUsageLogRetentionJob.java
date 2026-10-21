@@ -5,6 +5,7 @@ import cn.enlev.ainb.framework.tenant.core.aop.TenantIgnore;
 import cn.enlev.ainb.module.agent.service.usage.AgentUsageLogService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /**
@@ -32,6 +33,7 @@ import org.springframework.stereotype.Component;
  */
 @Slf4j
 @Component
+@ConditionalOnExpression("'professional'.equals('${enlev.mode:public}')")
 public class AgentUsageLogRetentionJob implements JobHandler {
 
     /**

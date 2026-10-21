@@ -7,6 +7,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -87,6 +88,9 @@ public class AgentToolRegistry {
         this.overrideLoader = loader;
     }
 
+    @Value("${enlev.mode:public}")
+    private String enlevMode;
+
     /**
      * 启动时自动收集所有带 {@link AgentTool} 注解的 bean
      *
@@ -98,6 +102,10 @@ public class AgentToolRegistry {
      */
     @Autowired(required = false)
     public void collect(List<AgentToolFunction> functions) {
+        if (!"professional".equals(enlevMode)) {
+            log.info("[collect][enlev.mode={} 非 professional，跳过 AI 工具收集]", enlevMode);
+            return;
+        }
         for (AgentToolFunction function : CollUtil.emptyIfNull(functions)) {
             register(AopUtils.getTargetClass(function), function);
         }

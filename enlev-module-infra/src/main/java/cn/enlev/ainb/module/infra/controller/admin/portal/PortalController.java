@@ -15,6 +15,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -31,6 +32,9 @@ public class PortalController {
     private PortalService portalService;
     @Resource
     private DataInterfaceService dataInterfaceService;
+
+    @Value("${enlev.mode:public}")
+    private String enlevMode;
 
     @PostMapping("/create")
     @Operation(summary = "创建门户")
@@ -144,6 +148,11 @@ public class PortalController {
     @GetMapping("/runtime/home")
     @Operation(summary = "获取当前用户首页门户")
     public CommonResult<PortalRuntimeRespVO> runtimeHome() {
+        // 需要开启专业版才能使用门户设计功能
+        if (!"professional".equals(enlevMode)) {
+            return success(null);
+        }
+
         // 仅需登录态：能否看到由门户「可见范围」决定，而非 infra:portal:run 权限。
         // 否则「所有人可见」的默认门户对未授予该菜单权限的用户（如演示角色）会静默不显示。
         PortalDO portal = portalService.getDefaultPortal();

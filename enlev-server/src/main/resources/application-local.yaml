@@ -47,7 +47,7 @@ spring:
       primary: master
       datasource:
         master:
-          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL Connector/J 8.X 连接的示例
+          url: jdbc:mysql://127.0.0.1:3306/ainb-public-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL Connector/J 8.X 连接的示例
           #          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=true&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true # MySQL Connector/J 5.X 连接的示例
           #          url: jdbc:postgresql://127.0.0.1:5432/ruoyi-vue-pro # PostgreSQL 连接的示例
           #          url: jdbc:oracle:thin:@127.0.0.1:1521:xe # Oracle 连接的示例
@@ -68,7 +68,7 @@ spring:
           #          password: 123456 # 瀚高 HighGo 连接的示例
         slave: # 模拟从库，可根据自己需要修改
           lazy: true # 开启懒加载，保证启动速度
-          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
+          url: jdbc:mysql://127.0.0.1:3306/ainb-public-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
           username: root
           password: 123456
 #        tdengine: # IoT 数据库（需要 IoT 物联网再开启噢！）
@@ -253,13 +253,17 @@ enlev:
   wxa-subscribe-message:
     miniprogram-state: developer # 跳转小程序类型：开发版为 “developer”；体验版为 “trial”为；正式版为 “formal”
   tencent-lbs-key: TVDBZ-TDILD-4ON4B-PFDZA-RNLKH-VVF6E # QQ 地图的密钥 https://lbs.qq.com/service/staticV2/staticGuide/staticDoc
+  # AI 助手内置知识库【平台产品手册（AI 助手内置）】的语料来源，详见 AgentDocProperties。
+  # 🔴 root-path 必填，但它随部署方式变（手册仓库得跟服务在同一台机器上），故这里不写死：
+  #    没配时 doc-sync / doc-sync-plan 会明确报错，不会「同步成功、0 篇」地空转。
+  #    发版流程里「跑一次知识库同步」那一步的前提就是它配好了 —— 见 README.md §4。
+  #    语料变了（手册改版）之后必须重跑一次 doc-sync：增量判据是库里正文的 sha256，
+  #    只有内容真变了的篇目才会重新切分与向量化，重跑是幂等的。
+  #    base-url 是引用链接的地址前缀，换域名只改它、不用改代码。
   agent:
-    doc: # AI 助手内置知识库【平台产品手册（AI 助手内置）】的语料来源，详见 AgentDocProperties
-      # 🔴 必填。留空时 doc-sync / doc-sync-plan 会直接报错（不是「同步成功、0 篇」）——
-      #    第一版靠标记目录向上探测，探测必然落空且不报错，于是知识库永久空转，
-      #    而接口返回 200、计数全是 0，看着像「跑成功了、只是没文档」。
-      #    指向手册仓库（xpy-blog）的 docs 目录；本机路径按实际克隆位置改。
-      root-path: C:/code/xpy-blog/docs
+    doc:
+      root-path: /
+      base-url: https://doc.enlev.cn
 
 justauth:
   enabled: true

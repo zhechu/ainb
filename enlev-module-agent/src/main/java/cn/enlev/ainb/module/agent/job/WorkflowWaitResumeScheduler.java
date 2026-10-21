@@ -9,7 +9,7 @@ import cn.enlev.ainb.module.agent.framework.agent.core.gateway.AgentExecutionCon
 import cn.enlev.ainb.module.agent.service.workflow.AgentWorkflowExecutionService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -53,8 +53,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(prefix = "agent.workflow", name = "wait-poll-enabled",
-        havingValue = "true", matchIfMissing = true)
+@ConditionalOnExpression(
+        "'professional'.equals('${enlev.mode:public}')"
+        + " && '${agent.workflow.wait-poll-enabled:true}' != 'false'")
 public class WorkflowWaitResumeScheduler {
 
     /**

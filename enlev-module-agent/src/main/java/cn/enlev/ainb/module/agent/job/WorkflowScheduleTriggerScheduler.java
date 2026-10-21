@@ -7,7 +7,7 @@ import cn.enlev.ainb.module.agent.dal.mysql.workflow.AgentWorkflowDefMapper;
 import cn.enlev.ainb.module.agent.framework.agent.core.engine.trigger.WorkflowTriggerInvoker;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Component;
@@ -56,8 +56,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(prefix = "agent.workflow", name = "schedule-trigger-enabled",
-        havingValue = "true", matchIfMissing = true)
+@ConditionalOnExpression(
+        "'professional'.equals('${enlev.mode:public}')"
+        + " && '${agent.workflow.schedule-trigger-enabled:true}' != 'false'")
 public class WorkflowScheduleTriggerScheduler {
 
     /**

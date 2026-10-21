@@ -234,6 +234,7 @@ wx:
 
 # 启凌智搭配置项，设置当前项目所有自定义的配置
 enlev:
+  mode: professional # 运行模式（public-开源版 professional-专业版），不配则默认是开源版
   captcha:
     enable: false # 本地环境，暂时关闭图片验证码，方便登录等接口的测试；
   security:
@@ -254,16 +255,16 @@ enlev:
     miniprogram-state: developer # 跳转小程序类型：开发版为 “developer”；体验版为 “trial”为；正式版为 “formal”
   tencent-lbs-key: TVDBZ-TDILD-4ON4B-PFDZA-RNLKH-VVF6E # QQ 地图的密钥 https://lbs.qq.com/service/staticV2/staticGuide/staticDoc
   # AI 助手内置知识库【平台产品手册（AI 助手内置）】的语料来源，详见 AgentDocProperties。
-  # 🔴 root-path 必填，但它随部署方式变（手册仓库 xpy-blog 得跟服务在同一台机器上），故这里不写死：
+  # 🔴 root-path 必填，但它随部署方式变（手册仓库得跟服务在同一台机器上），故这里不写死：
   #    没配时 doc-sync / doc-sync-plan 会明确报错，不会「同步成功、0 篇」地空转。
-  #    发版流程里「跑一次知识库同步」那一步的前提就是它配好了 —— 见 xpy-blog/README.md §4。
+  #    发版流程里「跑一次知识库同步」那一步的前提就是它配好了 —— 见 README.md §4。
   #    语料变了（手册改版）之后必须重跑一次 doc-sync：增量判据是库里正文的 sha256，
   #    只有内容真变了的篇目才会重新切分与向量化，重跑是幂等的。
   #    base-url 是引用链接的地址前缀，换域名只改它、不用改代码。
-  #  agent:
-  #    doc:
-  #      root-path: /opt/xpy-blog/docs
-  #      base-url: https://doc.enlev.cn
+  agent:
+    doc:
+      root-path: /
+      base-url: https://doc.enlev.cn
 
 justauth:
   enabled: true

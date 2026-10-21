@@ -5,13 +5,13 @@
  Source Server Type    : MySQL
  Source Server Version : 80046 (8.0.46)
  Source Host           : 127.0.0.1:3306
- Source Schema         : ruoyi-vue-pro
+ Source Schema         : ainb-professional-init
 
  Target Server Type    : MySQL
  Target Server Version : 80046 (8.0.46)
  File Encoding         : 65001
 
- Date: 22/10/2026 03:27:35
+ Date: 22/10/2026 03:48:31
 */
 
 SET NAMES utf8mb4;
@@ -8000,18 +8000,7 @@ CREATE TABLE `ai_api_key`  (
 -- ----------------------------
 -- Records of ai_api_key
 -- ----------------------------
-INSERT INTO `ai_api_key` VALUES (1, '【OpenAI】ChatGPT', 'ghsZlDU2/aBVZ3qvorC4vRPQYtNFffN/zMegroyrpYjHYTMKA0rV0FWCwiiZy9224H4q528EEm8fl0IAUcLntg==', 'OpenAI', 'https://api.holdai.top', 0, '', '2024-05-10 01:37:55', '1', '2026-09-23 01:00:37', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (3, '【Meta】Ollama', 'C0Yodan3azM83r/txCmwnQ==', 'Ollama', 'http://127.0.0.1:11434', 0, '1', '2024-05-17 23:04:13', '1', '2026-09-23 00:57:23', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (4, '【百度】文心一言', '/c6U5CgZdTRbLCufCYIr/weH+DxMTuG6Mvx/Bul2ws/ATQt+xjU9L23EPNrlEEr3exiX0nnyIAVetDbNbcxEvQ==', 'YiYan', NULL, 0, '1', '2024-05-18 09:26:02', '1', '2026-09-23 01:00:37', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (5, '【讯飞】星火', 'D9hI47JmDuavXoFt3IDE7JjXF0TCXN4GgTGSH2kKQnLfjouPQ3U3C9++tJcTZ5QYvOR1phvYRixyKQP9r4i7v2LpWb/u60tXn7GEMRnpEWI=', 'XingHuo', NULL, 0, '1', '2024-05-18 10:09:42', '1', '2026-09-23 01:00:37', b'0', 1);
 INSERT INTO `ai_api_key` VALUES (6, '【阿里】通义千问', '1cQ/6lOOqx1lawmlmKwEfXbevMgFKxOr6+4mvZJ+2XSqCa3IegoDGp7l3Zfv01VhGFVdyFifQZzzife3E9wbHOAa6dSq120dOavsfBla+xUD0YhigKwN7kt30+E/+Fxp5Hs+ZZuvM2UXjPJJIWMx090xNvJKgFo+PbTwswwe61Q=', 'TongYi', '', 0, '1', '2024-05-18 10:33:12', '1', '2026-10-07 20:27:09', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (7, 'StableDiffusion', 'X5gLi2T+JYHHIsK6tHssiDkA3ChyooeBzEQpA8wo2zj3OndqsTiefBQd3EHKOlnAmVMY1GS7S/2JIKJN4kw9UA==', 'StableDiffusion', NULL, 0, '1', '2024-06-01 15:11:18', '1', '2026-09-23 01:00:37', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (8, '【本地】Ollama', 'ZTgV3ZchHN66hBWQPf6qZA==', 'Ollama', 'http://localhost:11434', 0, '1', '2024-06-01 20:04:43', '1', '2026-09-23 00:57:23', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (9, 'Suno', 'QAqs29jP7zEX98QicZcJHw==', 'Suno', 'http://127.0.0.1:3001', 0, '1', '2024-06-29 09:14:28', '1', '2026-09-23 00:57:23', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (10, 'Midjourney', 'klFiQZQz9a+AJKIP4TkdOYDmj5MjfXRdQU7Gay+zX+gi9nQ6+Kx4RxZEU6u4PgED6K+YqzdbmZW5T3CofnQtRQ==', 'Midjourney', 'https://api.holdai.top/mj', 0, '1', '2024-06-29 09:40:20', '1', '2026-09-23 01:00:37', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (11, 'DeepSeek', 'zDcbtS8xnSCGuzZjnB/MwB9bGyqdYn/3vgpSRRRc0tp33zlWPH1KDKEh8jcXg1Et', 'DeepSeek', NULL, 0, '1', '2024-07-06 12:06:04', '1', '2026-09-23 00:57:23', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (12, '智谱', 'YC4KnjNCs+kq2xQLxlJaTzPWf8XHB/NEHMICTW/jYPS6Nj1LiqqKwuWy/EIJfhZ0pZxHUCOntyYWI/C3AZ7ZdA==', 'ZhiPu', NULL, 0, '1', '2024-07-06 18:01:15', '1', '2026-09-23 01:00:37', b'0', 1);
-INSERT INTO `ai_api_key` VALUES (13, '【微软 OpenAI】ChatGPT', 'mxJBfcCj6yuIiKtDbytoOw==', 'AzureOpenAI', 'https://eastusprejade.openai.azure.com', 0, '1', '2024-08-10 14:09:27', '1', '2026-09-23 00:57:23', b'0', 1);
 
 -- ----------------------------
 -- Table structure for ai_chat_conversation
@@ -11113,7 +11102,7 @@ CREATE TABLE `infra_bill_template`  (
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_tenant_code`(`tenant_id` ASC, `code` ASC) USING BTREE,
   INDEX `idx_category`(`category` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 25 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '单据模板' ROW_FORMAT = DYNAMIC;
+) ENGINE = InnoDB AUTO_INCREMENT = 25 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '单据模板' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of infra_bill_template
@@ -11150,7 +11139,7 @@ CREATE TABLE `infra_bill_template_log`  (
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_template_code`(`template_code` ASC, `create_time` ASC) USING BTREE,
   INDEX `idx_create_time`(`create_time` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 20 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '单据模板取号日志' ROW_FORMAT = DYNAMIC;
+) ENGINE = InnoDB AUTO_INCREMENT = 20 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '单据模板取号日志' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of infra_bill_template_log
@@ -14300,7 +14289,7 @@ CREATE TABLE `infra_form_design`  (
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_code`(`code` ASC) USING BTREE,
   INDEX `idx_category`(`category` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 880516 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计定义' ROW_FORMAT = DYNAMIC;
+) ENGINE = InnoDB AUTO_INCREMENT = 880516 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计定义' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of infra_form_design
@@ -14739,7 +14728,7 @@ CREATE TABLE `infra_form_design_menu`  (
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_design_id`(`design_id` ASC) USING BTREE,
   INDEX `idx_menu_id`(`menu_id` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 588 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计与菜单关联' ROW_FORMAT = DYNAMIC;
+) ENGINE = InnoDB AUTO_INCREMENT = 588 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计与菜单关联' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of infra_form_design_menu
@@ -15051,7 +15040,7 @@ CREATE TABLE `infra_form_design_version`  (
   `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_design_version`(`design_id` ASC, `version` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 2765 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计版本快照' ROW_FORMAT = DYNAMIC;
+) ENGINE = InnoDB AUTO_INCREMENT = 2765 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '表单设计版本快照' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of infra_form_design_version
@@ -21636,11 +21625,13 @@ CREATE TABLE `system_login_log`  (
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_username`(`username` ASC) USING BTREE,
   INDEX `idx_create_time`(`create_time` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 27843 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '系统访问记录' ROW_FORMAT = Dynamic;
+) ENGINE = InnoDB AUTO_INCREMENT = 3 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '系统访问记录' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of system_login_log
 -- ----------------------------
+INSERT INTO `system_login_log` VALUES (1, 200, '', 1, 2, 'admin', 0, '0:0:0:0:0:0:0:1', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36', '1', '2026-10-22 03:36:46', '1', '2026-10-22 03:36:46', b'0', 1);
+INSERT INTO `system_login_log` VALUES (2, 100, '', 1, 2, 'admin', 0, '0:0:0:0:0:0:0:1', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36', NULL, '2026-10-22 03:36:52', NULL, '2026-10-22 03:36:52', b'0', 1);
 
 -- ----------------------------
 -- Table structure for system_mail_account
@@ -22561,7 +22552,7 @@ CREATE TABLE `system_oauth2_access_token`  (
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_access_token`(`access_token` ASC) USING BTREE,
   INDEX `idx_refresh_token`(`refresh_token` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 141201 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'OAuth2 访问令牌' ROW_FORMAT = Dynamic;
+) ENGINE = InnoDB AUTO_INCREMENT = 141203 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'OAuth2 访问令牌' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of system_oauth2_access_token
@@ -45359,7 +45350,9 @@ INSERT INTO `system_oauth2_access_token` VALUES (141196, 1, 2, '{\"nickname\":\"
 INSERT INTO `system_oauth2_access_token` VALUES (141197, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', '3a74b813b15749619e708a200c6c8373', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 02:42:19', NULL, '2026-10-22 02:12:19', NULL, '2026-10-22 02:32:01', b'1', 1);
 INSERT INTO `system_oauth2_access_token` VALUES (141198, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', 'fa6ea5f634414786906ed3c03e18e04a', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 03:02:01', NULL, '2026-10-22 02:32:01', NULL, '2026-10-22 02:32:17', b'1', 1);
 INSERT INTO `system_oauth2_access_token` VALUES (141199, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', '494194f9e4eb4517852a58d310f402f2', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 03:02:17', NULL, '2026-10-22 02:32:17', NULL, '2026-10-22 03:02:19', b'1', 1);
-INSERT INTO `system_oauth2_access_token` VALUES (141200, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', '792ad3391d644a1dbf28ee66a28e740c', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 03:32:19', NULL, '2026-10-22 03:02:19', NULL, '2026-10-22 03:02:19', b'0', 1);
+INSERT INTO `system_oauth2_access_token` VALUES (141200, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', '792ad3391d644a1dbf28ee66a28e740c', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 03:32:19', NULL, '2026-10-22 03:02:19', NULL, '2026-10-22 03:33:19', b'1', 1);
+INSERT INTO `system_oauth2_access_token` VALUES (141201, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', 'e6595cd8fd664414a855706c72189801', '50f5ec2b4c4b4a369767b0da7a2aa05e', 'default', NULL, '2026-10-22 04:03:19', NULL, '2026-10-22 03:33:19', '1', '2026-10-22 03:36:46', b'1', 1);
+INSERT INTO `system_oauth2_access_token` VALUES (141202, 1, 2, '{\"nickname\":\"超级管理员\",\"deptId\":\"103\"}', '1c2c21d0f50c4dd9b4bea3b9c03e3a26', 'ecb6897a13044eed9dd15ffb490c9599', 'default', NULL, '2026-10-22 04:06:53', NULL, '2026-10-22 03:36:53', NULL, '2026-10-22 03:36:53', b'0', 1);
 
 -- ----------------------------
 -- Table structure for system_oauth2_approve
@@ -45473,7 +45466,7 @@ CREATE TABLE `system_oauth2_refresh_token`  (
   `tenant_id` bigint NOT NULL DEFAULT 0 COMMENT '租户编号',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_refresh_token`(`refresh_token` ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 25663 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'OAuth2 刷新令牌' ROW_FORMAT = Dynamic;
+) ENGINE = InnoDB AUTO_INCREMENT = 25664 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'OAuth2 刷新令牌' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of system_oauth2_refresh_token
@@ -66074,7 +66067,8 @@ INSERT INTO `system_oauth2_refresh_token` VALUES (25658, 1, 'c40adac39e14428c886
 INSERT INTO `system_oauth2_refresh_token` VALUES (25659, 9000050013, '11a28233702d4910bb78ae6efbe7a53f', 2, 'default', NULL, '2026-11-18 14:01:16', NULL, '2026-10-19 14:01:16', NULL, '2026-10-19 14:01:16', b'0', 1);
 INSERT INTO `system_oauth2_refresh_token` VALUES (25660, 9000050000, 'e9374b9bd89241c3944c406cfe5be7fd', 2, 'default', NULL, '2026-11-18 14:01:18', NULL, '2026-10-19 14:01:18', NULL, '2026-10-19 14:01:18', b'0', 1);
 INSERT INTO `system_oauth2_refresh_token` VALUES (25661, 1, '8875a59d1b034666a2caaa7ab32c3c7d', 2, 'default', NULL, '2026-11-19 08:18:34', NULL, '2026-10-20 08:18:34', NULL, '2026-10-20 08:18:34', b'0', 1);
-INSERT INTO `system_oauth2_refresh_token` VALUES (25662, 1, '50f5ec2b4c4b4a369767b0da7a2aa05e', 2, 'default', NULL, '2026-11-19 08:30:09', NULL, '2026-10-20 08:30:09', NULL, '2026-10-20 08:30:09', b'0', 1);
+INSERT INTO `system_oauth2_refresh_token` VALUES (25662, 1, '50f5ec2b4c4b4a369767b0da7a2aa05e', 2, 'default', NULL, '2026-11-19 08:30:09', NULL, '2026-10-20 08:30:09', NULL, '2026-10-22 03:36:45', b'1', 1);
+INSERT INTO `system_oauth2_refresh_token` VALUES (25663, 1, 'ecb6897a13044eed9dd15ffb490c9599', 2, 'default', NULL, '2026-11-21 03:36:53', NULL, '2026-10-22 03:36:53', NULL, '2026-10-22 03:36:53', b'0', 1);
 
 -- ----------------------------
 -- Table structure for system_operate_log
@@ -72213,7 +72207,7 @@ CREATE TABLE `system_users`  (
 -- ----------------------------
 -- Records of system_users
 -- ----------------------------
-INSERT INTO `system_users` VALUES (1, 'admin', '$2a$04$.vd8nPeLwxt6hnSzmAoAyul8BOLX7Cib6QhcxRe30rfvrIPQHH1OG', '超级管理员', '管理员', 103, '[1,2]', 'aoteman@126.com', '15219890524', 1, '/imgs/admin-avatar.png', 0, '0:0:0:0:0:0:0:1', '2026-10-20 08:30:09', 'admin', '2021-01-05 17:03:47', NULL, '2026-10-20 08:30:09', b'0', 1);
+INSERT INTO `system_users` VALUES (1, 'admin', '$2a$04$.vd8nPeLwxt6hnSzmAoAyul8BOLX7Cib6QhcxRe30rfvrIPQHH1OG', '超级管理员', '管理员', 103, '[1,2]', 'aoteman@126.com', '15219890524', 1, '/imgs/admin-avatar.png', 0, '0:0:0:0:0:0:0:1', '2026-10-22 03:36:52', 'admin', '2021-01-05 17:03:47', NULL, '2026-10-22 03:36:52', b'0', 1);
 INSERT INTO `system_users` VALUES (110, 'admin110', '$2a$10$mRMIYLDtRHlf6.9ipiqH1.Z.bh/R9dO9d5iHiGYPigi6r5KOoR2Wm', '小王', NULL, NULL, NULL, '', '15601691300', 0, NULL, 0, '127.0.0.1', '2026-07-11 15:16:04', '1', '2022-02-22 00:56:14', NULL, '2026-07-11 15:16:04', b'0', 121);
 INSERT INTO `system_users` VALUES (111, 'test', '$2a$10$mRMIYLDtRHlf6.9ipiqH1.Z.bh/R9dO9d5iHiGYPigi6r5KOoR2Wm', '测试用户', NULL, NULL, '[]', '', '', 0, NULL, 0, '0:0:0:0:0:0:0:1', '2023-12-30 11:42:17', '110', '2022-02-23 13:14:33', NULL, '2025-04-21 14:23:08', b'0', 121);
 INSERT INTO `system_users` VALUES (249, 'admin', '$2a$04$5DzEm8hykfTj0QcuXIxrlehg6Ym20BnKCnW8IxHd7ftVCnnuIGv76', '张三', NULL, NULL, NULL, '', '', 0, '', 0, '', NULL, '1', '2026-08-23 13:08:44', '1', '2026-08-23 13:08:44', b'0', 162);
