@@ -36,9 +36,9 @@
 ## 🐶 新手必读
 
 * **在线演示**：<https://demo.enlev.cn>
-* **官方文档**：<https://doc.enlev.cn> —— 使用手册 79 页 + 开发手册 40 页，含 316 张截图与演示账号
-* **后端仓库**：[ainb](https://gitee.com/enlev/ainb)（本仓库），Java 17 + Spring Boot 3.5 + Maven 多模块单体
-* **前端仓库**：[ainb-ui-admin-vue3](https://gitee.com/enlev/ainb-ui-admin-vue3)，Vue 3.5 + Vite 8 + TypeScript 6 + Element Plus
+* **官方文档**：<https://doc.enlev.cn>
+* **后端仓库**：[ainb](https://gitee.com/enlev/ainb)（本仓库）
+* **前端仓库**：[ainb-ui-admin-vue3](https://gitee.com/enlev/ainb-ui-admin-vue3)
 * **五分钟跑起来**：见下文 [🚀 快速开始](#-快速开始)
 
 ### 演示账号
@@ -261,8 +261,6 @@ SQL 在 `sql/mysql/`：
 | 文件 | 作用                               |
 | --- |----------------------------------|
 | `ainb-init.sql` | **主初始化脚本**：本项目开源的全量表结构 + 菜单 + 演示数据 |
-| `ruoyi-vue-pro.sql` | 上游芋道基线                           |
-| `quartz.sql` | Quartz 定时任务表                     |
 
 ```bash
 mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 \
@@ -293,12 +291,6 @@ IDE 里直接跑主类 `enlev-server/src/main/java/cn/enlev/ainb/server/EnlevSer
 
 ```bash
 mvn -pl enlev-server -am -DskipTests spring-boot:run
-```
-
-只想验证某一层能不能编过，用增量编译（`-pl <模块> -am` 会连带编译它依赖的上游模块）：
-
-```bash
-mvn -q -pl enlev-module-system -am -DskipTests compile
 ```
 
 ### 验证跑通了
@@ -599,8 +591,6 @@ location /admin-api/ {
 | Agent 架构（工具 / ReAct / Plan HITL / 工作流 / 安全 / 计量） | 开发手册 `03-agent/` |
 | 上游各域怎么改 | 开发手册 `04-upstream/` |
 | 构建部署、新增功能端到端、测试规范、坑位索引 | 开发手册 `05-practice/` |
-
-上游文档：<https://doc.iocoder.cn>（芋道 ruoyi-vue-pro）。
 
 ---
 
