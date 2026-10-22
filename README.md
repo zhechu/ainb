@@ -20,7 +20,7 @@
   <a href="https://doc.enlev.cn"><b>📚 官方文档</b></a> &nbsp;|&nbsp;
   <a href="https://doc.enlev.cn/guide/"><b>使用手册</b></a> &nbsp;|&nbsp;
   <a href="https://doc.enlev.cn/develop/"><b>开发手册</b></a> &nbsp;|&nbsp;
-  <b>前端仓库</b> ainb-ui-admin-vue3
+  <a href="https://gitee.com/enlev/ainb-ui-admin-vue3"><b>前端仓库</b></a>
 </p>
 
 ![后台首页](.image/home.jpeg)
@@ -37,8 +37,8 @@
 
 * **在线演示**：<https://demo.enlev.cn>
 * **官方文档**：<https://doc.enlev.cn> —— 使用手册 79 页 + 开发手册 40 页，含 316 张截图与演示账号
-* **后端仓库**：`ainb`（本仓库），Java 17 + Spring Boot 3.5 + Maven 多模块单体
-* **前端仓库**：`ainb-ui-admin-vue3`，Vue 3.5 + Vite 8 + TypeScript 6 + Element Plus
+* **后端仓库**：[ainb](https://gitee.com/enlev/ainb)（本仓库），Java 17 + Spring Boot 3.5 + Maven 多模块单体
+* **前端仓库**：[ainb-ui-admin-vue3](https://gitee.com/enlev/ainb-ui-admin-vue3)，Vue 3.5 + Vite 8 + TypeScript 6 + Element Plus
 * **五分钟跑起来**：见下文 [🚀 快速开始](#-快速开始)
 
 ### 演示账号
@@ -258,11 +258,11 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 
 SQL 在 `sql/mysql/`：
 
-| 文件 | 作用 |
-| --- | --- |
-| `ainb-init.sql` | **主初始化脚本**（≈67 MB）：本项目全量表结构 + 菜单 + 演示数据 |
-| `ruoyi-vue-pro.sql` | 上游芋道基线（48 张表） |
-| `quartz.sql` | Quartz 定时任务表 |
+| 文件 | 作用                               |
+| --- |----------------------------------|
+| `ainb-init.sql` | **主初始化脚本**：本项目开源的全量表结构 + 菜单 + 演示数据 |
+| `ruoyi-vue-pro.sql` | 上游芋道基线                           |
+| `quartz.sql` | Quartz 定时任务表                     |
 
 ```bash
 mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 \
@@ -271,8 +271,6 @@ mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 ruoyi-vue-pro 
 ```
 
 `sql/` 下另有 `oracle` / `postgresql` / `sqlserver` / `dm` / `kingbase` / `opengauss` / `highgo` / `db2` 八种方言目录与 `sql/tools/convertor.py` 转换脚本（`sql/tools/README.md` 有用法）；**日常开发、单测与手册截图全部只跑 MySQL**，其他方言不保证与 `ainb-init.sql` 同步。
-
-🔴 `ainb-init.sql` 是全量脚本，重导等于把演示数据与菜单授权打回快照状态。已经有跑着的库就别重导。
 
 ### 确认配置
 
