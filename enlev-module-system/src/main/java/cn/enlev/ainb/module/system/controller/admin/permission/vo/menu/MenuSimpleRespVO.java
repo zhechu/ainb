@@ -19,4 +19,8 @@ public class MenuSimpleRespVO {
     @Schema(description = "类型，参见 MenuTypeEnum 枚举类", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     private Integer type;
 
+    // 权限串：移动端导航编辑器的「权限标识」下拉以本接口的 permission 去重作为共享权限目录，缺了它目录恒为空
+    @Schema(description = "权限标识", example = "system:user:list")
+    private String permission;
+
 }
