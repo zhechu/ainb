@@ -5704,7 +5704,7 @@ CREATE TABLE `sys_resource`  (
   INDEX `idx_dataset_table`(`tenant_id` ASC, `dataset_table` ASC) USING BTREE,
   INDEX `idx_resource_path_lookup`(`tenant_id` ASC, `deleted` ASC, `path`(255) ASC) USING BTREE,
   INDEX `idx_path_only`(`path`(255) ASC) USING BTREE
-) ENGINE = InnoDB AUTO_INCREMENT = 9000100887 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '权限资源（授权对象，不含导航字段）' ROW_FORMAT = Dynamic;
+) ENGINE = InnoDB AUTO_INCREMENT = 9000100905 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '权限资源（授权对象，不含导航字段）' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Records of sys_resource
@@ -7011,6 +7011,11 @@ INSERT INTO `sys_resource` VALUES (9000100883, 'ai:mind-map', 'mind-map', 'ACTIO
 INSERT INTO `sys_resource` VALUES (9000100884, 'ai:chat-role', 'chat-role', 'ACTION', 9000100414, '/root/ai/ai:chat-role/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100885, 'ai:chat-message', 'chat-message', 'ACTION', 9000100414, '/root/ai/ai:chat-message/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100886, 'ai:chat-conversation', 'chat-conversation', 'ACTION', 9000100414, '/root/ai/ai:chat-conversation/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
+INSERT INTO `sys_resource` VALUES (9000100900, 'system:nav-node', '移动端导航', 'MENU', 2050, '/root/system/system:nav-node/', 2, 0, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0', 0);
+INSERT INTO `sys_resource` VALUES (9000100901, 'system:nav-node:query', '移动端导航查询', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:query/', 3, 1, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100902, 'system:nav-node:create', '移动端导航新增', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:create/', 3, 2, 'DENY', 0, 9000050017, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100903, 'system:nav-node:update', '移动端导航修改', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:update/', 3, 3, 'DENY', 0, 9000050018, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100904, 'system:nav-node:delete', '移动端导航删除', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:delete/', 3, 4, 'DENY', 0, 9000050019, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
 
 -- ----------------------------
 -- Table structure for sys_rule
@@ -8399,6 +8404,10 @@ INSERT INTO `system_menu` VALUES (9000050012, '槽位映射修改', 'system:slot
 INSERT INTO `system_menu` VALUES (9000050013, '槽位映射删除', 'system:slot-mapping:delete', 3, 116, 5, '', '', '', NULL, 0, b'1', b'1', b'1', 'S8B-SEED', '2026-09-17 23:04:12', 'S8B-SEED', '2026-09-17 23:04:12', b'0');
 INSERT INTO `system_menu` VALUES (9000050014, '权限诊断', 'system:permission-diag:query', 2, 3, 9000050901, 'permission-diag', 'ep:first-aid-kit', 'system/permissionDiag/index', 'SystemPermissionDiag', 0, b'1', b'1', b'1', 'S8D-SEED', '2026-09-17 23:18:34', 'xpy-org-perm', '2026-09-19 08:53:15', b'0');
 INSERT INTO `system_menu` VALUES (9000050015, '资源配置修改', 'system:resource:update', 3, 116, 9000050002, '', '', '', NULL, 0, b'1', b'1', b'1', 'S10-SEED', '2026-09-18 07:42:17', 'S10-SEED', '2026-09-18 23:54:22', b'0');
+INSERT INTO `system_menu` VALUES (9000050016, '移动端导航', 'system:nav-node:query', 2, 4, 9000050901, 'nav-node', 'ep:iphone', 'system/navNode/index', 'SystemNavNode', 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050017, '移动端导航新增', 'system:nav-node:create', 3, 1, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050018, '移动端导航修改', 'system:nav-node:update', 3, 2, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050019, '移动端导航删除', 'system:nav-node:delete', 3, 3, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
 INSERT INTO `system_menu` VALUES (9000050900, '组织权限', '', 1, 1, 1, 'org-permission', 'ep:user-filled', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-org-perm', '2026-09-19 08:46:11', 'xpy-org-perm', '2026-09-19 08:46:11', b'0');
 INSERT INTO `system_menu` VALUES (9000050901, '权限管理', '', 1, 10, 9000050900, 'perm', 'ep:key', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-org-perm', '2026-09-19 08:53:15', 'xpy-org-perm', '2026-09-19 08:53:15', b'0');
 INSERT INTO `system_menu` VALUES (9000050902, '数据管理', '', 1, 20, 2, 'data-manage', 'ep:coin', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-data-manage', '2026-09-19 11:24:52', 'xpy-data-manage', '2026-09-19 11:24:52', b'0');
@@ -8457,6 +8466,38 @@ INSERT INTO `system_menu` VALUES (9000051148, '文档演示-设备台账删除',
 INSERT INTO `system_menu` VALUES (9000051149, '文档演示-设备台账导出', 'infra:form-design-run:doc_device_ledger:export', 3, 5, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
 INSERT INTO `system_menu` VALUES (9000051150, '文档演示-设备台账导入', 'infra:form-design-run:doc_device_ledger:import', 3, 6, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
 INSERT INTO `system_menu` VALUES (9000051151, '文档演示-设备台账被引用', 'infra:form-design-run:doc_device_ledger:reference', 3, 7, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
+
+-- ----------------------------
+-- Table structure for system_nav_node
+-- 分端导航树：每端一棵，独立于 system_menu；Web 端不写此表（继续用 system_menu）。
+-- 现阶段只有 terminal='app' 的移动端树。数据种子由 menu.json 迁移生成，不在本建表脚本内。
+-- ----------------------------
+DROP TABLE IF EXISTS `system_nav_node`;
+CREATE TABLE `system_nav_node`  (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '节点ID',
+  `terminal` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '端标识：现阶段仅 app',
+  `parent_id` bigint NOT NULL DEFAULT 0 COMMENT '父节点ID，0=根；每端一棵自引用树',
+  `node_type` tinyint NOT NULL COMMENT '节点类型：1=分组 2=子分组 3=导航项',
+  `name` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '展示名称',
+  `route` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '叶子节点页面路径（须命中 pages.json）',
+  `permissions` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '权限串列表，逗号分隔，任一命中即可见；空=不设权限门槛',
+  `menu_ref_id` bigint NULL DEFAULT NULL COMMENT '可选：指回 system_menu.id，标记与某 Web 菜单同一能力',
+  `icon` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '图标（wot-ui 图标名或图片路径）',
+  `icon_color` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '图标颜色（移动端专属展示）',
+  `is_tabbar` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否 tabbar 页：决定 switchTab vs navigateTo',
+  `only_pc` bit(1) NOT NULL DEFAULT b'0' COMMENT '仅 PC：移动端点击跳「仅 PC」提示页',
+  `query` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '页面参数（如在线表单 code=xxx）',
+  `sort` int NOT NULL DEFAULT 0 COMMENT '同级排序',
+  `visible` bit(1) NOT NULL DEFAULT b'1' COMMENT '该端是否显示（= 移动端开启标记）',
+  `status` tinyint NOT NULL DEFAULT 0 COMMENT '状态：0 正常 / 1 停用（停用则整枝不展示）',
+  `creator` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '创建者',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updater` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT '' COMMENT '更新者',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` bit(1) NOT NULL DEFAULT b'0' COMMENT '是否删除',
+  PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_terminal_parent`(`terminal` ASC, `parent_id` ASC) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '分端导航树（每端一棵，独立于 system_menu）' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
 -- Table structure for system_notice

@@ -311,4 +311,15 @@ public interface ErrorCodeConstants {
     ErrorCode RECORD_SHARE_SUBJECT_CODE_REQUIRED = new ErrorCode(1_002_035_002,
             "{} 类型的主体必须给 subjectCode");
 
+    // ========== 分端导航树 1-002-036-000 ==========
+    // 036 是「移动端导航动态配置」新占的号段（见「移动端优化方案」§4.4）。
+    // 与授权体系（030~035）无关：system_nav_node 是纯导航树，不承载授权判定
+    ErrorCode NAV_NODE_NOT_EXISTS = new ErrorCode(1_002_036_000, "导航节点不存在");
+    ErrorCode NAV_NODE_PARENT_NOT_EXISTS = new ErrorCode(1_002_036_001, "父导航节点不存在");
+    ErrorCode NAV_NODE_PARENT_ERROR = new ErrorCode(1_002_036_002, "不能设置自己为父节点");
+    ErrorCode NAV_NODE_PARENT_IS_CHILD = new ErrorCode(1_002_036_003, "不能设置自己的子节点为父节点");
+    ErrorCode NAV_NODE_NAME_DUPLICATE = new ErrorCode(1_002_036_004, "同级下已存在该名字的导航节点");
+    ErrorCode NAV_NODE_EXISTS_CHILDREN = new ErrorCode(1_002_036_005, "存在子节点，无法删除");
+    ErrorCode NAV_NODE_TERMINAL_INVALID = new ErrorCode(1_002_036_006, "不支持的端标识：{}");
+
 }
