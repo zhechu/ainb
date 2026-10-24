@@ -5721,10 +5721,10 @@ INSERT INTO `sys_resource` VALUES (9, 'system:role:create', '角色新增', 'ACT
 INSERT INTO `sys_resource` VALUES (10, 'system:role:update', '角色修改', 'ACTION', 2060, '/root/system/system:role/system:role:update/', 3, 3, 'DENY', 0, 32, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (11, 'system:role:delete', '角色删除', 'ACTION', 2060, '/root/system/system:role/system:role:delete/', 3, 4, 'DENY', 0, 33, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (12, 'system:role:export', '角色导出', 'ACTION', 2060, '/root/system/system:role/system:role:export/', 3, 5, 'DENY', 0, 34, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
-INSERT INTO `sys_resource` VALUES (13, 'system:menu:query', '菜单查询', 'ACTION', 2059, '/root/system/system:menu/system:menu:query/', 3, 1, 'DENY', 0, 35, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
-INSERT INTO `sys_resource` VALUES (14, 'system:menu:create', '菜单新增', 'ACTION', 2059, '/root/system/system:menu/system:menu:create/', 3, 2, 'DENY', 0, 36, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
-INSERT INTO `sys_resource` VALUES (15, 'system:menu:update', '菜单修改', 'ACTION', 2059, '/root/system/system:menu/system:menu:update/', 3, 3, 'DENY', 0, 37, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
-INSERT INTO `sys_resource` VALUES (16, 'system:menu:delete', '菜单删除', 'ACTION', 2059, '/root/system/system:menu/system:menu:delete/', 3, 4, 'DENY', 0, 38, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
+INSERT INTO `sys_resource` VALUES (13, 'system:menu:query', 'Web菜单查询', 'ACTION', 2059, '/root/system/system:menu/system:menu:query/', 3, 1, 'DENY', 0, 35, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
+INSERT INTO `sys_resource` VALUES (14, 'system:menu:create', 'Web菜单新增', 'ACTION', 2059, '/root/system/system:menu/system:menu:create/', 3, 2, 'DENY', 0, 36, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
+INSERT INTO `sys_resource` VALUES (15, 'system:menu:update', 'Web菜单修改', 'ACTION', 2059, '/root/system/system:menu/system:menu:update/', 3, 3, 'DENY', 0, 37, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
+INSERT INTO `sys_resource` VALUES (16, 'system:menu:delete', 'Web菜单删除', 'ACTION', 2059, '/root/system/system:menu/system:menu:delete/', 3, 4, 'DENY', 0, 38, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (17, 'system:dept:query', '组织查询', 'ACTION', 2056, '/root/system/system:dept/system:dept:query/', 3, 1, 'DENY', 0, 39, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (18, 'system:dept:create', '组织新增', 'ACTION', 2056, '/root/system/system:dept/system:dept:create/', 3, 2, 'DENY', 0, 40, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (19, 'system:dept:update', '组织修改', 'ACTION', 2056, '/root/system/system:dept/system:dept:update/', 3, 3, 'DENY', 0, 41, NULL, NULL, '', '2026-09-15 19:48:43', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
@@ -6133,7 +6133,7 @@ INSERT INTO `sys_resource` VALUES (2055, 'infra:file', '文件列表', 'MENU', 2
 INSERT INTO `sys_resource` VALUES (2056, 'system:dept', '组织', 'DATASET', 2050, '/root/system/system:dept/', 2, 0, 'DENY', 0, 39, 'system_dept', NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-14 00:51:53', b'0', 0);
 INSERT INTO `sys_resource` VALUES (2057, 'system:post', '岗位管理', 'MENU', 2050, '/root/system/system:post/', 2, 0, 'DENY', 0, 43, NULL, NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-13 23:52:29', b'0', 0);
 INSERT INTO `sys_resource` VALUES (2058, 'system:dict', '字典管理', 'MENU', 2050, '/root/system/system:dict/', 2, 0, 'DENY', 0, 48, NULL, NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-13 23:52:29', b'0', 0);
-INSERT INTO `sys_resource` VALUES (2059, 'system:menu', '菜单管理', 'MENU', 2050, '/root/system/system:menu/', 2, 0, 'DENY', 0, 35, NULL, NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-13 23:52:29', b'0', 0);
+INSERT INTO `sys_resource` VALUES (2059, 'system:menu', 'Web菜单', 'MENU', 2050, '/root/system/system:menu/', 2, 0, 'DENY', 0, 35, NULL, NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-13 23:52:29', b'0', 0);
 INSERT INTO `sys_resource` VALUES (2060, 'system:role', '角色管理', 'MENU', 2050, '/root/system/system:role/', 2, 0, 'DENY', 0, 30, NULL, NULL, NULL, '2026-09-16 03:15:50', 'collapse-2d', '2026-10-13 23:52:29', b'0', 0);
 INSERT INTO `sys_resource` VALUES (2061, 'system:user', '用户', 'DATASET', 2050, '/root/system/system:user/', 2, 0, 'ALLOW', 0, NULL, 'system_users', NULL, NULL, '2026-09-16 03:15:50', '1', '2026-09-18 11:51:48', b'0', 0);
 INSERT INTO `sys_resource` VALUES (2062, 'infra:redis', 'Redis 监控', 'MENU', 2049, '/root/infra/infra:redis/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-09-16 03:15:50', NULL, '2026-09-18 14:37:11', b'0', 0);
@@ -6295,7 +6295,7 @@ INSERT INTO `sys_resource` VALUES (9000100020, 'system:permission-diag', '系统
 INSERT INTO `sys_resource` VALUES (9000100021, 'system:resource:update', '资源配置修改', 'ACTION', 9000100010, '/root/system/system:resource/system:resource:update/', 3, 116, 'DENY', 0, 9000050015, NULL, NULL, NULL, '2026-09-18 07:46:56', 'collapse-2d', '2026-10-13 23:52:29', b'1', 0);
 INSERT INTO `sys_resource` VALUES (9000100026, 'e2e:tmp:probe', '临时验证菜单', 'ACTION', 0, '/root/e2e:tmp:probe/', 1, 999, 'DENY', 0, 9000050020, NULL, NULL, '1', '2026-09-18 13:12:02', '1', '2026-09-18 13:12:02', b'1', 0);
 INSERT INTO `sys_resource` VALUES (9000100035, '', '角色管理', 'MENU', 0, '/root/menu:5/', 1, 3, 'DENY', 0, 5, NULL, NULL, NULL, '2026-09-18 21:18:44', '1', '2026-09-18 21:18:44', b'0', 0);
-INSERT INTO `sys_resource` VALUES (9000100036, '', '菜单管理', 'MENU', 0, '/root/menu:6/', 1, 3, 'DENY', 0, 6, NULL, NULL, NULL, '2026-09-18 21:18:44', NULL, '2026-09-18 21:18:44', b'0', 0);
+INSERT INTO `sys_resource` VALUES (9000100036, '', 'Web菜单', 'MENU', 0, '/root/menu:9000051200/', 1, 3, 'DENY', 0, 9000051200, NULL, NULL, NULL, '2026-09-18 21:18:44', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100037, '', '组织管理', 'MENU', 0, '/root/menu:7/', 1, 1, 'DENY', 0, 7, NULL, NULL, NULL, '2026-09-18 21:18:44', '1', '2026-09-18 21:18:44', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100038, '', '岗位管理', 'MENU', 0, '/root/menu:8/', 1, 2, 'DENY', 0, 8, NULL, NULL, NULL, '2026-09-18 21:18:44', '1', '2026-09-18 21:18:44', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100039, '', '字典管理', 'MENU', 0, '/root/menu:9/', 1, 6, 'DENY', 0, 9, NULL, NULL, NULL, '2026-09-18 21:18:44', NULL, '2026-09-18 21:18:44', b'0', 0);
@@ -7011,11 +7011,11 @@ INSERT INTO `sys_resource` VALUES (9000100883, 'ai:mind-map', 'mind-map', 'ACTIO
 INSERT INTO `sys_resource` VALUES (9000100884, 'ai:chat-role', 'chat-role', 'ACTION', 9000100414, '/root/ai/ai:chat-role/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100885, 'ai:chat-message', 'chat-message', 'ACTION', 9000100414, '/root/ai/ai:chat-message/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
 INSERT INTO `sys_resource` VALUES (9000100886, 'ai:chat-conversation', 'chat-conversation', 'ACTION', 9000100414, '/root/ai/ai:chat-conversation/', 2, 0, 'DENY', 0, NULL, NULL, NULL, NULL, '2026-10-22 03:27:46', NULL, '2026-10-22 03:27:46', b'0', 0);
-INSERT INTO `sys_resource` VALUES (9000100900, 'system:nav-node', '移动端导航', 'MENU', 2050, '/root/system/system:nav-node/', 2, 0, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0', 0);
-INSERT INTO `sys_resource` VALUES (9000100901, 'system:nav-node:query', '移动端导航查询', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:query/', 3, 1, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
-INSERT INTO `sys_resource` VALUES (9000100902, 'system:nav-node:create', '移动端导航新增', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:create/', 3, 2, 'DENY', 0, 9000050017, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
-INSERT INTO `sys_resource` VALUES (9000100903, 'system:nav-node:update', '移动端导航修改', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:update/', 3, 3, 'DENY', 0, 9000050018, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
-INSERT INTO `sys_resource` VALUES (9000100904, 'system:nav-node:delete', '移动端导航删除', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:delete/', 3, 4, 'DENY', 0, 9000050019, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100900, 'system:nav-node', 'App菜单', 'MENU', 2050, '/root/system/system:nav-node/', 2, 0, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0', 0);
+INSERT INTO `sys_resource` VALUES (9000100901, 'system:nav-node:query', 'App菜单查询', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:query/', 3, 1, 'DENY', 0, 9000050016, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100902, 'system:nav-node:create', 'App菜单新增', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:create/', 3, 2, 'DENY', 0, 9000050017, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100903, 'system:nav-node:update', 'App菜单修改', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:update/', 3, 3, 'DENY', 0, 9000050018, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
+INSERT INTO `sys_resource` VALUES (9000100904, 'system:nav-node:delete', 'App菜单删除', 'ACTION', 9000100900, '/root/system/system:nav-node/system:nav-node:delete/', 3, 4, 'DENY', 0, 9000050019, NULL, NULL, 'xpy-nav-node', '2026-10-24 00:00:00', 'collapse-2d', '2026-10-24 00:00:00', b'1', 0);
 
 -- ----------------------------
 -- Table structure for sys_rule
@@ -7782,7 +7782,7 @@ INSERT INTO `system_menu` VALUES (2, '基础设施', '', 1, 20, 0, '/infra', 'ep
 INSERT INTO `system_menu` VALUES (3, 'OA 示例', '', 1, 40, 148, 'oa', 'fa:road', NULL, NULL, 0, b'1', b'1', b'1', 'admin', '2021-09-20 16:26:19', '1', '2026-08-14 01:49:42', b'0');
 INSERT INTO `system_menu` VALUES (4, '用户管理', 'system:user:list', 2, 3, 9000050900, 'user', 'ep:avatar', 'system/user/index', 'SystemUser', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-09-19 08:50:31', b'0');
 INSERT INTO `system_menu` VALUES (5, '角色管理', '', 2, 3, 9000050900, 'role', 'ep:user', 'system/role/index', 'SystemRole', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-09-19 08:50:08', b'0');
-INSERT INTO `system_menu` VALUES (6, '菜单管理', '', 2, 3, 1, 'menu', 'ep:menu', 'system/menu/index', 'SystemMenu', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-08-14 01:49:42', b'0');
+INSERT INTO `system_menu` VALUES (6, '菜单管理', '', 1, 3, 1, 'menu', 'ep:menu', NULL, NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
 INSERT INTO `system_menu` VALUES (7, '组织管理', '', 2, 1, 9000050900, 'dept', 'fa:address-card', 'system/dept/index', 'SystemDept', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-09-19 08:49:34', b'0');
 INSERT INTO `system_menu` VALUES (8, '岗位管理', '', 2, 2, 9000050900, 'post', 'fa:address-book-o', 'system/post/index', 'SystemPost', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-09-19 08:49:52', b'0');
 INSERT INTO `system_menu` VALUES (9, '字典管理', '', 2, 6, 1, 'dict', 'ep:collection', 'system/dict/index', 'SystemDictType', 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-08-14 01:49:42', b'0');
@@ -7811,10 +7811,10 @@ INSERT INTO `system_menu` VALUES (31, '角色新增', 'system:role:create', 3, 2
 INSERT INTO `system_menu` VALUES (32, '角色修改', 'system:role:update', 3, 3, 5, '', '', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-08-14 01:49:42', b'0');
 INSERT INTO `system_menu` VALUES (33, '角色删除', 'system:role:delete', 3, 4, 5, '', '', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '1', '2026-08-14 01:49:42', b'0');
 INSERT INTO `system_menu` VALUES (34, '角色导出', 'system:role:export', 3, 5, 5, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '', '2026-08-14 01:49:42', b'0');
-INSERT INTO `system_menu` VALUES (35, '菜单查询', 'system:menu:query', 3, 1, 6, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '', '2026-08-14 01:49:42', b'0');
-INSERT INTO `system_menu` VALUES (36, '菜单新增', 'system:menu:create', 3, 2, 6, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '', '2026-08-14 01:49:42', b'0');
-INSERT INTO `system_menu` VALUES (37, '菜单修改', 'system:menu:update', 3, 3, 6, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '', '2026-08-14 01:49:42', b'0');
-INSERT INTO `system_menu` VALUES (38, '菜单删除', 'system:menu:delete', 3, 4, 6, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', '', '2026-08-14 01:49:42', b'0');
+INSERT INTO `system_menu` VALUES (35, 'Web菜单查询', 'system:menu:query', 3, 1, 9000051200, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (36, 'Web菜单新增', 'system:menu:create', 3, 2, 9000051200, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (37, 'Web菜单修改', 'system:menu:update', 3, 3, 9000051200, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (38, 'Web菜单删除', 'system:menu:delete', 3, 4, 9000051200, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
 INSERT INTO `system_menu` VALUES (39, '组织查询', 'system:dept:query', 3, 1, 7, '', '#', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-org-code', '2026-10-12 01:57:06', b'0');
 INSERT INTO `system_menu` VALUES (40, '组织新增', 'system:dept:create', 3, 2, 7, '', '', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-org-code', '2026-10-12 01:57:06', b'0');
 INSERT INTO `system_menu` VALUES (41, '组织修改', 'system:dept:update', 3, 3, 7, '', '', '', NULL, 0, b'1', b'1', b'1', 'admin', '2021-01-05 17:03:48', 'xpy-org-code', '2026-10-12 01:57:06', b'0');
@@ -8404,10 +8404,10 @@ INSERT INTO `system_menu` VALUES (9000050012, '槽位映射修改', 'system:slot
 INSERT INTO `system_menu` VALUES (9000050013, '槽位映射删除', 'system:slot-mapping:delete', 3, 116, 5, '', '', '', NULL, 0, b'1', b'1', b'1', 'S8B-SEED', '2026-09-17 23:04:12', 'S8B-SEED', '2026-09-17 23:04:12', b'0');
 INSERT INTO `system_menu` VALUES (9000050014, '权限诊断', 'system:permission-diag:query', 2, 3, 9000050901, 'permission-diag', 'ep:first-aid-kit', 'system/permissionDiag/index', 'SystemPermissionDiag', 0, b'1', b'1', b'1', 'S8D-SEED', '2026-09-17 23:18:34', 'xpy-org-perm', '2026-09-19 08:53:15', b'0');
 INSERT INTO `system_menu` VALUES (9000050015, '资源配置修改', 'system:resource:update', 3, 116, 9000050002, '', '', '', NULL, 0, b'1', b'1', b'1', 'S10-SEED', '2026-09-18 07:42:17', 'S10-SEED', '2026-09-18 23:54:22', b'0');
-INSERT INTO `system_menu` VALUES (9000050016, '移动端导航', 'system:nav-node:query', 2, 4, 9000050901, 'nav-node', 'ep:iphone', 'system/navNode/index', 'SystemNavNode', 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
-INSERT INTO `system_menu` VALUES (9000050017, '移动端导航新增', 'system:nav-node:create', 3, 1, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
-INSERT INTO `system_menu` VALUES (9000050018, '移动端导航修改', 'system:nav-node:update', 3, 2, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
-INSERT INTO `system_menu` VALUES (9000050019, '移动端导航删除', 'system:nav-node:delete', 3, 3, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050016, 'App菜单', 'system:nav-node:query', 2, 2, 6, 'app', 'ep:iphone', 'system/navNode/index', 'SystemNavNode', 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050017, 'App菜单新增', 'system:nav-node:create', 3, 1, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050018, 'App菜单修改', 'system:nav-node:update', 3, 2, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
+INSERT INTO `system_menu` VALUES (9000050019, 'App菜单删除', 'system:nav-node:delete', 3, 3, 9000050016, '', '', '', NULL, 0, b'1', b'1', b'1', 'xpy-nav-node', '2026-10-24 00:00:00', 'xpy-nav-node', '2026-10-24 00:00:00', b'0');
 INSERT INTO `system_menu` VALUES (9000050900, '组织权限', '', 1, 1, 1, 'org-permission', 'ep:user-filled', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-org-perm', '2026-09-19 08:46:11', 'xpy-org-perm', '2026-09-19 08:46:11', b'0');
 INSERT INTO `system_menu` VALUES (9000050901, '权限管理', '', 1, 10, 9000050900, 'perm', 'ep:key', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-org-perm', '2026-09-19 08:53:15', 'xpy-org-perm', '2026-09-19 08:53:15', b'0');
 INSERT INTO `system_menu` VALUES (9000050902, '数据管理', '', 1, 20, 2, 'data-manage', 'ep:coin', NULL, NULL, 0, b'1', b'1', b'1', 'xpy-data-manage', '2026-09-19 11:24:52', 'xpy-data-manage', '2026-09-19 11:24:52', b'0');
@@ -8466,6 +8466,7 @@ INSERT INTO `system_menu` VALUES (9000051148, '文档演示-设备台账删除',
 INSERT INTO `system_menu` VALUES (9000051149, '文档演示-设备台账导出', 'infra:form-design-run:doc_device_ledger:export', 3, 5, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
 INSERT INTO `system_menu` VALUES (9000051150, '文档演示-设备台账导入', 'infra:form-design-run:doc_device_ledger:import', 3, 6, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
 INSERT INTO `system_menu` VALUES (9000051151, '文档演示-设备台账被引用', 'infra:form-design-run:doc_device_ledger:reference', 3, 7, 9000051144, '', '', '', '', 0, b'1', b'1', b'1', '9000050013', '2026-10-16 09:42:27', '9000050013', '2026-10-16 09:42:27', b'0');
+INSERT INTO `system_menu` VALUES (9000051200, 'Web菜单', '', 2, 1, 6, 'web', 'ep:menu', 'system/menu/index', 'SystemMenu', 0, b'1', b'1', b'1', 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0');
 
 -- ----------------------------
 -- Table structure for system_nav_node
@@ -57805,6 +57806,12 @@ INSERT INTO `system_role_menu` VALUES (13833, 9000000590, 753, 'doc-seed', '2026
 INSERT INTO `system_role_menu` VALUES (13834, 9000000590, 9000050905, 'doc-seed', '2026-10-15 17:15:49', 'doc-seed', '2026-10-15 17:15:49', b'0', 1);
 INSERT INTO `system_role_menu` VALUES (13835, 9000000590, 9000050908, 'doc-seed', '2026-10-15 17:15:49', 'doc-seed', '2026-10-15 17:15:49', b'0', 1);
 INSERT INTO `system_role_menu` VALUES (13836, 9000000590, 791, 'doc-seed', '2026-10-15 17:15:49', 'doc-seed', '2026-10-15 17:15:49', b'0', 1);
+INSERT INTO `system_role_menu` VALUES (13844, 2, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 1);
+INSERT INTO `system_role_menu` VALUES (13845, 109, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 121);
+INSERT INTO `system_role_menu` VALUES (13846, 111, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 122);
+INSERT INTO `system_role_menu` VALUES (13847, 164, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 162);
+INSERT INTO `system_role_menu` VALUES (13848, 9000000576, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 1);
+INSERT INTO `system_role_menu` VALUES (13849, 9000000589, 9000051200, 'xpy-menu-split', '2026-10-24 00:00:00', 'xpy-menu-split', '2026-10-24 00:00:00', b'0', 1);
 
 -- ----------------------------
 -- Table structure for system_sms_channel
