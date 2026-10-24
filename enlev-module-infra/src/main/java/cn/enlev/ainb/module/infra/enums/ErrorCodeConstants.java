@@ -358,6 +358,9 @@ public interface ErrorCodeConstants {
     ErrorCode FORM_DESIGN_RECORD_VERSION_REQUIRED = new ErrorCode(1_001_204_116,
             "本次更新没有带上版本号，已拒绝执行：缺少它乐观锁就形同没开（MyBatis-Plus 会静默跳过版本条件），"
                     + "并发覆盖会照旧发生且不报错。请先读回这条记录、把 version 一并带上再提交");
+    ErrorCode FORM_DESIGN_APP_NAV_PARENT_REQUIRED = new ErrorCode(1_001_204_117,
+            "发布到 App 端需要选择移动端导航的上级分组：导航节点必须挂在一个分组或子分组下，"
+                    + "移动端工作台才会把它渲染出来");
     // ⚠️ 这里【刻意没有】FORM_DESIGN_SCHEMA_DRIFT。表单侧的 schema_fingerprint 只在发布时记录、
     //    不做拦截，理由是拦了反而更糟：
     //    1. B4-2 的闸是「DDL 执行前复核」，而表单设计【只绑定已有表、不建表也不改表】，

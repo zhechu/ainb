@@ -13,6 +13,7 @@ import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPubli
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignRespVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignSaveReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignSimpleRespVO;
+import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignUnpublishRespVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignVersionRespVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormWidgetContractRespVO;
 import cn.enlev.ainb.module.infra.dal.dataobject.db.DataSourceConfigDO;
@@ -261,11 +262,22 @@ public class FormDesignController {
         return success(true);
     }
 
+    @PostMapping("/bind-app-nav")
+    @Operation(summary = "登记前端已创建的 App 导航节点", description = "前端建完导航节点后回调，供下线时精确回收")
+    @Parameter(name = "designId", description = "表单设计编号", required = true, example = "1")
+    @Parameter(name = "navNodeId", description = "导航节点编号", required = true, example = "356")
+    @PreAuthorize("@ss.hasPermission('infra:form-design:publish')")
+    public CommonResult<Boolean> bindAppNav(@RequestParam("designId") Long designId,
+                                            @RequestParam("navNodeId") Long navNodeId) {
+        formDesignService.bindAppNav(designId, navNodeId);
+        return success(true);
+    }
+
     @PostMapping("/unpublish")
-    @Operation(summary = "下线表单", description = "返回需要前端删除的菜单编号列表")
+    @Operation(summary = "下线表单", description = "返回需要前端删除的菜单编号列表与 App 导航节点编号")
     @Parameter(name = "id", description = "编号", required = true, example = "1")
     @PreAuthorize("@ss.hasPermission('infra:form-design:publish')")
-    public CommonResult<List<Long>> unpublish(@RequestParam("id") Long id) {
+    public CommonResult<FormDesignUnpublishRespVO> unpublish(@RequestParam("id") Long id) {
         return success(formDesignService.unpublish(id));
     }
 

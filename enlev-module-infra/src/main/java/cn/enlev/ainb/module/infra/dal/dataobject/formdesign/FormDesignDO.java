@@ -249,6 +249,18 @@ public class FormDesignDO extends BaseDO {
      */
     private Long menuId;
     /**
+     * 发布生成的 App 端导航节点编号（system_nav_node.id）
+     *
+     * NULL 表示从未发布到 App 端。下线时据此交还前端去删导航节点，
+     * 重新发布时据此判断是「补建」还是「更新已有节点」。
+     *
+     * <p>🔴 与 {@code menuId} 同一条红线：要把它置 NULL，<b>必须</b>用
+     * {@code LambdaUpdateWrapper#set} 显式写，{@code setAppNavNodeId(null)} +
+     * {@code updateById} 是「这一列别动」而不是「清空」（MP 字段更新策略默认 NOT_NULL，
+     * 为 null 的列整个不进 SET 子句，且不报任何错）。回归守卫见 {@code FormDesignUnpublishTest}。
+     */
+    private Long appNavNodeId;
+    /**
      * 排序
      */
     private Integer sort;

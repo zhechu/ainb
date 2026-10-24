@@ -89,6 +89,9 @@ public class FormDesignRespVO {
     @Schema(description = "发布生成的菜单编号", example = "2538")
     private Long menuId;
 
+    @Schema(description = "发布生成的 App 端导航节点编号", example = "356")
+    private Long appNavNodeId;
+
     @Schema(description = "排序", example = "0")
     private Integer sort;
 

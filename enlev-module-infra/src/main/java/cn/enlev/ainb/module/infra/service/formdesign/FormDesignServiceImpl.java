@@ -8,6 +8,7 @@ import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPageR
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPublishReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPublishRespVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignSaveReqVO;
+import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignUnpublishRespVO;
 import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignMenuDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignVersionDO;
@@ -88,6 +89,20 @@ public class FormDesignServiceImpl implements FormDesignService {
      * 生成菜单的默认图标
      */
     private static final String DEFAULT_MENU_ICON = "ep:document";
+
+    /**
+     * App 端在线表单运行页路径
+     *
+     * 移动端 pages-infra/form-design/run/index，配置驱动：列表列、搜索项、表单 rule
+     * 全部来自 GET /infra/form-design/runtime/{code}/config。code 走 nav_node 的 query 列
+     * （移动端跳转是 `${route}?${query}` 拼接），与 web 端 path 末段兜底解析同一条思路。
+     */
+    private static final String APP_NAV_ROUTE = "/pages-infra/form-design/run/index";
+
+    /** App 导航节点类型：3 = 导航项（叶子）。发布产物恒为叶子，分组由用户在弹窗里选 */
+    private static final int NAV_NODE_TYPE_ITEM = 3;
+
+    private static final String APP_NAV_ICON = "list";
     /**
      * 菜单类型：菜单。与 system_menu 的 type 含义一致
      */
@@ -529,6 +544,14 @@ public class FormDesignServiceImpl implements FormDesignService {
             throw exception(FORM_DESIGN_MENU_PARENT_REQUIRED);
         }
 
+        // 2.5 首次发布到 App 端必须指定上级分组。判据与菜单同构（各自的 id 是否为 null），
+        //     且同样放在任何写操作之前：校验失败就该一行不落，而不是靠事务回滚兜底
+        boolean publishToApp = Boolean.TRUE.equals(reqVO.getPublishToApp());
+        boolean firstAppPublish = formDesign.getAppNavNodeId() == null;
+        if (publishToApp && firstAppPublish && reqVO.getAppParentNavNodeId() == null) {
+            throw exception(FORM_DESIGN_APP_NAV_PARENT_REQUIRED);
+        }
+
         // 3. 存版本快照
         Integer newVersion = versionService.createVersion(formDesign, reqVO.getChangeSummary());
 
@@ -545,6 +568,13 @@ public class FormDesignServiceImpl implements FormDesignService {
         respVO.setNeedCreateMenu(firstPublish);
         if (firstPublish) {
             respVO.setMenuConfig(buildMenuConfig(formDesign, reqVO));
+        }
+
+        // 5.5 组装 App 导航节点配置，交给前端去调 /system/nav-node/create 或 update。
+        //     已有节点时也给配置：表单改名后 App 入口的名字要跟着变，前端拿它走更新
+        respVO.setNeedCreateNavNode(publishToApp && firstAppPublish);
+        if (publishToApp) {
+            respVO.setNavNodeConfig(buildNavNodeConfig(formDesign, reqVO));
         }
 
         // 6. 广播发布事件：权限模块据此登记数据集/敏感列/字段资源与语义槽位
@@ -671,6 +701,29 @@ public class FormDesignServiceImpl implements FormDesignService {
     }
 
     /**
+     * 组装 App 导航节点配置
+     *
+     * <p>permissions 只给 {@code :query} 一个串，而不是把八个按钮权限都塞进去：
+     * nav_node.permissions 的语义是「逗号分隔、任一命中即可见」，塞八个会变成
+     * 「有任一权限就显示」—— 而我们要的恰恰是「能查列表的人才看得到入口」。
+     * 新增/修改/删除按钮在运行页里再按各自的权限串单独判显隐。
+     */
+    private FormDesignPublishRespVO.NavNodeConfig buildNavNodeConfig(FormDesignDO formDesign,
+                                                                     FormDesignPublishReqVO reqVO) {
+        FormDesignPublishRespVO.NavNodeConfig config = new FormDesignPublishRespVO.NavNodeConfig();
+        config.setName(formDesign.getName());
+        config.setParentId(reqVO.getAppParentNavNodeId());
+        config.setNodeType(NAV_NODE_TYPE_ITEM);
+        config.setRoute(APP_NAV_ROUTE);
+        config.setQuery("code=" + formDesign.getCode());
+        config.setPermissions(String.format("infra:form-design-run:%s:query", formDesign.getCode()));
+        config.setSort(reqVO.getAppMenuSort() != null ? reqVO.getAppMenuSort() : formDesign.getSort());
+        config.setIcon(APP_NAV_ICON);
+        config.setIconColor("");
+        return config;
+    }
+
+    /**
      * 生成运行时菜单的路由 path
      *
      * <p>🔴 顶层与嵌套的路径形态<b>必须不同</b>，否则菜单在库里、点进去却白屏：
@@ -740,7 +793,19 @@ public class FormDesignServiceImpl implements FormDesignService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public List<Long> unpublish(Long id) {
+    public void bindAppNav(Long designId, Long navNodeId) {
+        FormDesignDO formDesign = validateFormDesignExists(designId);
+
+        // 登记的是非空值，走 updateByIdWithLock 即可（NOT_NULL 策略只吞 null）
+        FormDesignDO updateObj = new FormDesignDO();
+        updateObj.setId(designId);
+        updateObj.setAppNavNodeId(navNodeId);
+        updateByIdWithLock(updateObj, formDesign);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public FormDesignUnpublishRespVO unpublish(Long id) {
         FormDesignDO formDesign = validateFormDesignExists(id);
         if (formDesign.getPublishedVersion() == null || formDesign.getPublishedVersion() == 0) {
             throw exception(FORM_DESIGN_NOT_PUBLISHED);
@@ -755,6 +820,8 @@ public class FormDesignServiceImpl implements FormDesignService {
         //    父菜单第一个必然失败，7 个按钮随后删光，侧边栏里留下一棵孤儿父菜单且不报错。
         List<FormDesignMenuDO> menuRecords = formDesignMenuMapper.selectListByDesignId(id);
         List<Long> menuIds = menuRecords.stream().map(FormDesignMenuDO::getMenuId).toList();
+        // 导航节点是叶子、没有子节点，前端可以单删；这里只把编号交还出去
+        Long appNavNodeId = formDesign.getAppNavNodeId();
 
         // 清空本模块的菜单关联与线上版本号
         formDesignMenuMapper.deleteByDesignId(id);
@@ -780,6 +847,10 @@ public class FormDesignServiceImpl implements FormDesignService {
         //    不给 DO 上这一列打 updateStrategy = ALWAYS：clearableColumnsWrapper 的注释
         //    已说明那会波及所有局部更新路径，把整份设计产物清空。
         //
+        // 🔴 app_nav_node_id 与 menu_id 是同一条红线、同一个写法：漏掉这句 .set 的话，
+        //    下线之后 App 入口还挂在移动端导航树上，点进去是一个已下线的表单。
+        //    回归守卫见 FormDesignUnpublishTest。
+        //
         // ⚠️ 版本条件【刻意不写进 wrapper】：updateObj 上带了非空 version，
         //    OptimisticLockerInnerInterceptor 会自己往这个 wrapper 上 apply "version = {0}"
         //    （msId 以 .update 结尾且 ew 非 null 时走这一支），手写一遍 WHERE 里会出现两条。
@@ -787,11 +858,15 @@ public class FormDesignServiceImpl implements FormDesignService {
         //    影响行数照旧必须查 —— 拦截器在冲突时不抛异常，只是让 UPDATE 命中 0 行。
         if (formDesignMapper.update(updateObj, new LambdaUpdateWrapper<FormDesignDO>()
                 .eq(FormDesignDO::getId, id)
-                .set(FormDesignDO::getMenuId, null)) == 0) {
+                .set(FormDesignDO::getMenuId, null)
+                .set(FormDesignDO::getAppNavNodeId, null)) == 0) {
             throw exception(FORM_DESIGN_RECORD_VERSION_CONFLICT);
         }
 
-        return menuIds;
+        FormDesignUnpublishRespVO respVO = new FormDesignUnpublishRespVO();
+        respVO.setMenuIds(menuIds);
+        respVO.setAppNavNodeId(appNavNodeId);
+        return respVO;
     }
 
 }

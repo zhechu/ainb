@@ -6,6 +6,7 @@ import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPageR
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPublishReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignPublishRespVO;
 import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignSaveReqVO;
+import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignUnpublishRespVO;
 import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignDO;
 import cn.enlev.ainb.module.infra.enums.artifact.ArtifactSourceEnum;
 import jakarta.validation.Valid;
@@ -190,20 +191,31 @@ public interface FormDesignService {
     void bindMenu(Long designId, Long menuId, List<Long> permissionMenuIds);
 
     /**
+     * 记录前端已创建的 App 导航节点
+     *
+     * 与 {@link #bindMenu} 同一条范式：infra 不能反向依赖 system，导航节点由前端
+     * 调 /system/nav-node/create 建好后回调本接口登记编号，供下线时精确回收。
+     *
+     * @param designId   表单设计编号
+     * @param navNodeId  导航节点编号
+     */
+    void bindAppNav(Long designId, Long navNodeId);
+
+    /**
      * 下线表单
      *
-     * 清空线上版本号与菜单关联，状态回到草稿。
-     * 菜单记录的删除同样由前端完成（infra 不能反向依赖 system），
-     * 本方法返回需要删除的菜单编号列表。
+     * 清空线上版本号、菜单关联与 App 导航节点编号，状态回到草稿。
+     * 菜单与导航节点记录的删除同样由前端完成（infra 不能反向依赖 system），
+     * 本方法把需要删除的编号交还调用方。
      *
-     * <p>🔴 返回列表里<b>父菜单排在第一个</b>（见实现里那段注释）。调用方必须整批交给
+     * <p>🔴 {@code menuIds} 里<b>父菜单排在第一个</b>（见实现里那段注释）。调用方必须整批交给
      *    {@code /system/menu/delete-list}，不能逐个调 {@code /system/menu/delete}：
      *    单删对「还有子菜单」的菜单直接抛 MENU_EXISTS_CHILDREN，逐个删的结果是父菜单必然残留成孤儿。
      *
      * @param id 编号
-     * @return 需要前端删除的菜单编号列表，父菜单在前
+     * @return 需要前端回收的菜单编号列表（父菜单在前）与 App 导航节点编号
      */
-    List<Long> unpublish(Long id);
+    FormDesignUnpublishRespVO unpublish(Long id);
 
 
     /**

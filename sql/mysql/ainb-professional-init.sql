@@ -14267,6 +14267,7 @@ CREATE TABLE `infra_form_design`  (
   `schema_version` int NOT NULL DEFAULT 1 COMMENT '表单产物的 Schema 版本号。结构发生破坏性变更时递增，供迁移器判断如何升级',
   `published_version` int NULL DEFAULT 0 COMMENT '当前线上版本号，0 表示从未发布',
   `menu_id` bigint NULL DEFAULT NULL COMMENT '发布生成的菜单编号',
+  `app_nav_node_id` bigint NULL DEFAULT NULL COMMENT 'App端导航节点编号(system_nav_node.id)，NULL=未发布到App端',
   `sort` int NOT NULL DEFAULT 0 COMMENT '排序',
   `remark` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '备注',
   `source` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'MANUAL' COMMENT '来源：MANUAL=人工在设计器创建；AI=Agent 工具创建；IMPORT=导入登记（本表暂不使用该取值）',

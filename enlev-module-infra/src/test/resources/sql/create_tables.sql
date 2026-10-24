@@ -264,6 +264,7 @@ CREATE TABLE IF NOT EXISTS "infra_form_design" (
     "schema_version" int NOT NULL DEFAULT 1,
     "published_version" int DEFAULT 0,
     "menu_id" bigint DEFAULT NULL,
+    "app_nav_node_id" bigint DEFAULT NULL,
     "sort" int NOT NULL DEFAULT 0,
     "remark" varchar(500) DEFAULT NULL,
     "source" varchar(16) NOT NULL DEFAULT 'MANUAL',

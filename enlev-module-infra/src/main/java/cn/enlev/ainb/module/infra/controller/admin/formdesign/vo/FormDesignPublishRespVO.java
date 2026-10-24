@@ -28,6 +28,14 @@ public class FormDesignPublishRespVO {
     @Schema(description = "待创建的菜单配置。needCreateMenu 为 false 时为 null")
     private MenuConfig menuConfig;
 
+    @Schema(description = "是否需要前端新建 App 导航节点。请求未勾选 App 端、或已有导航节点时为 false",
+            requiredMode = Schema.RequiredMode.REQUIRED, example = "true")
+    private Boolean needCreateNavNode;
+
+    @Schema(description = "App 导航节点配置。请求未勾选 App 端时为 null；"
+            + "needCreateNavNode 为 false 时前端拿它去更新已有节点（表单改名后 App 入口名要跟着变）")
+    private NavNodeConfig navNodeConfig;
+
     @Schema(description = "菜单配置")
     @Data
     public static class MenuConfig {
@@ -69,6 +77,45 @@ public class FormDesignPublishRespVO {
 
         @Schema(description = "排序", example = "1")
         private Integer sort;
+    }
+
+    /**
+     * App 端导航节点配置
+     *
+     * 与 MenuConfig 同一条道理：infra 不能反向依赖 system，导航节点由前端拿这份配置
+     * 调 /system/nav-node/create（或 update）落地，再回调 /infra/form-design/bind-app-nav 登记。
+     */
+    @Schema(description = "App 导航节点配置")
+    @Data
+    public static class NavNodeConfig {
+
+        @Schema(description = "节点名称", example = "客户管理")
+        private String name;
+
+        @Schema(description = "上级节点编号（分组或子分组）", example = "23")
+        private Long parentId;
+
+        @Schema(description = "节点类型：1 分组 / 2 子分组 / 3 导航项。发布产物恒为 3", example = "3")
+        private Integer nodeType;
+
+        @Schema(description = "移动端页面路径", example = "/pages-infra/form-design/run/index")
+        private String route;
+
+        @Schema(description = "页面参数", example = "code=customer")
+        private String query;
+
+        @Schema(description = "权限串（逗号分隔，任一命中即可见）。只给 query：语义是「能查才显示」",
+                example = "infra:form-design-run:customer:query")
+        private String permissions;
+
+        @Schema(description = "排序", example = "0")
+        private Integer sort;
+
+        @Schema(description = "图标（wot-ui 图标名）", example = "list")
+        private String icon;
+
+        @Schema(description = "图标颜色，留空走主题色", example = "")
+        private String iconColor;
     }
 
 }
