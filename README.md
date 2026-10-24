@@ -20,7 +20,8 @@
   <a href="https://doc.enlev.cn"><b>📚 官方文档</b></a> &nbsp;|&nbsp;
   <a href="https://doc.enlev.cn/guide/"><b>使用手册</b></a> &nbsp;|&nbsp;
   <a href="https://doc.enlev.cn/develop/"><b>开发手册</b></a> &nbsp;|&nbsp;
-  <a href="https://gitee.com/enlev/ainb-ui-admin-vue3"><b>前端仓库</b></a>
+  <a href="https://gitee.com/enlev/ainb-ui-admin-vue3"><b>Web 仓库</b></a> &nbsp;|&nbsp;
+  <a href="https://gitee.com/enlev/ainb-ui-admin-uniapp"><b>移动端仓库</b></a>
 </p>
 
 ![后台首页](.image/home.jpeg)
@@ -38,7 +39,8 @@
 * **在线演示**：<https://demo.enlev.cn>
 * **官方文档**：<https://doc.enlev.cn>
 * **后端仓库**：[ainb](https://gitee.com/enlev/ainb)（本仓库）
-* **前端仓库**：[ainb-ui-admin-vue3](https://gitee.com/enlev/ainb-ui-admin-vue3)
+* **Web 仓库**：[ainb-ui-admin-vue3](https://gitee.com/enlev/ainb-ui-admin-vue3)
+* **移动端仓库**：[ainb-ui-admin-uniapp](https://gitee.com/enlev/ainb-ui-admin-uniapp)
 * **五分钟跑起来**：见下文 [🚀 快速开始](#-快速开始)
 
 ### 演示账号
@@ -61,7 +63,7 @@
 
 ## 🐯 平台简介
 
-Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下再分 **15 个子模块**）、**143 个 `@RestController`**、约 **40 万行 Java**；**464 个测试类、5450 个测试方法**（2026-10-20 实测）。
+Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下再分 **15 个子模块**）、**112 个 `@RestController`**、约 **38 万行 Java**（`src/main/java` 2,174 文件 24.9 万行 + `src/test/java` 477 文件 13.2 万行）；**440 个 `*Test.java`、5,164 个测试方法**（5,138 `@Test` + 23 `@ParameterizedTest` + 3 `@TestFactory`）。以上均为 2026-10-25 实测；上一版写的是「143 个 Controller、40 万行、464 个测试类、5450 个方法」（10-20 量的），中间 `12347efcd1`「清除未用上的模块」删掉了一批。
 
 在上游芋道底座之上，本仓库增加了三块**完全自研**的能力：
 
@@ -70,6 +72,8 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | ★ **低代码运行时** | 在线建表 → 配表单 → 挂菜单 → 派生权限 → 运行时解释 JSON 产物，不生成源码 | `enlev-module-infra` |
 | ★ **ABAC 三层权限** | 功能 / 行 / 字段三层各自独立判定，`sys_*` 7 张表 + 决策引擎 + 权限诊断 | `enlev-module-system` |
 | ★ **Agent 模块** | 工具体系、ReAct 循环、Plan 预览确认、图式工作流引擎、权限网关、用量计量 | `enlev-module-agent` |
+
+此外还有一块**为移动端而加**的自研能力：分端导航树 `system_nav_node`（同样在 `enlev-module-system`）。它不算第四块平台能力，但它是移动端工作台**唯一**的菜单来源 —— 详见 [★ 分端导航树](#-分端导航树-system_nav_node)。
 
 * **技术底座**：Spring Boot 3.5 多模块 + MySQL + MyBatis Plus + Redis / Redisson，JDK 17 编译目标（`eclipse-temurin:21-jre` 实测可跑）
 * **多租户**：SaaS 多租户，租户套餐决定可见菜单，底层透明封装
@@ -90,7 +94,12 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | 仓库 | 技术栈 | 说明 |
 | --- | --- | --- |
 | **ainb**（本仓库） | Java 17 + Spring Boot 3.5 + Maven | 后端服务，端口 48080，产物 `enlev-server.jar` |
-| **ainb-ui-admin-vue3** | Vue 3.5 + Vite 8 + Element Plus | 管理后台前端，884 个 `.vue` + 597 个 `.ts` |
+| **ainb-ui-admin-vue3** | Vue 3.5 + Vite 8 + Element Plus | Web 管理端，`src/` 下 887 个 `.vue` + 601 个 `.ts`，`pnpm dev` 起在 80 端口（`.env` 的 `VITE_PORT=80`） |
+| **ainb-ui-admin-uniapp** | Vue 3.4 + uni-app 3.0 + wot-ui | 移动端，H5 起在 9000 端口（`env/.env` 的 `VITE_APP_PORT`），另出微信小程序 / App 产物 |
+
+两个前端**共用本仓库这一个后端**：同一套 `/admin-api`、同一套权限体系与租户、同一套低代码产物。移动端不拥有任何私有接口契约，也不走代理，H5 直连 `VITE_SERVER_BASEURL`；小程序 / App 端还需把后端域名配进合法域名白名单。
+
+本仓库为移动端额外提供一处**服务端驱动的导航树**（`system_nav_node`），使移动端工作台的菜单不必写死在前端代码里 —— 详见 [★ 分端导航树](#-分端导航树-system_nav_node)。
 
 模块依赖是**单向**的：`agent → {ai, infra, bpm, system}`，且只调它们的 `api/` 包；没有任何模块反向依赖 agent（由 `AgentArchitectureTest#testOnlyDependOnApiLayer` 钉住）。agent 因此是严格的叶子模块 —— 这条约束不是洁癖，是因为**绕过 `api/` 直连 Service 就等于绕过行级权限**。
 
@@ -103,6 +112,8 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 ① **个人与企业可 100% 免费使用**，可自由复制、修改、分发，也可用于商业用途，无需保留作者与 Copyright 信息。
 
 ② **代码全部开源**，不区分社区版与商业版 —— 低代码运行时、ABAC 三层权限、Agent 模块这三块自研能力，全在仓库里，没有加密 jar、没有授权服务器、没有「联系销售解锁」。
+
+> ⚠️ 但**初始化 SQL 目前是分了「开源版 / 专业版」两份的**（`c3dccc1a82`），且精简的那份缺 64 张代码声明的表 —— 与这句声明并不一致。差异与「该导哪个」见[初始化数据库](#初始化数据库)，是否把表补回开源版 dump 是个待定的产品决策。
 
 ③ **架构可读**：模块边界由测试钉住（`AgentArchitectureTest`），约定由源码扫描式守卫钉住（`CommentLineRefBanTest`），踩过的坑写进 README 与手册，不靠口口相传。
 
@@ -129,7 +140,7 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | ★   | **权限资源** | 资源目录与明细设计（`DATASET` / `COLUMN` / `FIELD`），动作词表，槽位映射 |
 | ★   | **权限规则** | 行级规则模板（如「仅自己的数据」），可复用于批量授权 |
 | ★   | **权限诊断** | 「症状 → 根因 → 去哪查」的静默失效排查页，把不报错的权限问题变成可查 |
-|     | 菜单管理 | 配置系统菜单、操作权限、按钮权限标识，Redis 缓存提升性能 |
+|     | 菜单管理 | 目录，下挂 **Web菜单**（`system_menu`：菜单、操作权限、按钮权限标识，Redis 缓存提升性能）与 ★ **App菜单**（`system_nav_node`：移动端工作台导航树，见[核心能力详解](#-分端导航树-system_nav_node)） |
 |     | 租户管理 | 配置系统租户，支持 SaaS 场景下的多租户 |
 |     | 租户套餐 | 自定义每个租户可见的菜单、操作、按钮权限 |
 | ★   | 字典管理 | 字典分类与字典数据维护，支持导入导出与迁移包 |
@@ -204,8 +215,8 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | --- | --- | --- |
 | `enlev-dependencies` | BOM，统一钉住全部第三方版本 | — |
 | `enlev-framework` | `enlev-common` + 14 个 `enlev-spring-boot-starter-*`：`web` / `security` / `mybatis` / `redis` / `mq` / `job` / `excel` / `monitor` / `protection` / `websocket` / `test` / `biz-tenant` / `biz-data-permission` / `biz-ip` | 363 / 25 |
-| `enlev-module-system` | 用户、组织、岗位、角色、菜单、租户与套餐、字典、地区、站内信、邮件短信、OAuth2、操作与登录日志；★ 自研权限体系 | 563 / 86 |
-| `enlev-module-infra` | 文件与文件配置、参数配置、定时任务、数据源配置、代码生成器、API 日志、监控；★ 低代码运行时（数据模型 / 表单设计 / 数据接口 / 门户 / 取号） | 468 / 124 |
+| `enlev-module-system` | 用户、组织、岗位、角色、菜单、租户与套餐、字典、地区、站内信、邮件短信、OAuth2、操作与登录日志；★ 自研权限体系、★ 分端导航树 | 575 / 87 |
+| `enlev-module-infra` | 文件与文件配置、参数配置、定时任务、数据源配置、代码生成器、API 日志、监控；★ 低代码运行时（数据模型 / 表单设计 / 数据接口 / 门户 / 取号） | 469 / 124 |
 | `enlev-module-bpm` | Flowable 8 工作流：流程模型、流程表单、分类、用户分组、监听器、表达式、实例与任务、抄送 | 265 / 36 |
 | `enlev-module-ai` | 上游 AI 域：模型接入、知识库 RAG、对话、绘图、音乐、思维导图、写作、MCP Server/Client | 199 / 43 |
 | `enlev-module-agent` | ★ **全自研**：智能体定义、工具管理、提示词模板、Plan 与人工确认、工作流编排、Webhook、用量看板与配额 | 298 / 161 |
@@ -249,26 +260,55 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | --- | --- | --- |
 | JDK | 17+ | 根 `pom.xml` 的 `<java.version>17</java.version>` |
 | Maven | 3.6+ | **仓库没有 `mvnw`**，只能用 PATH 上的 `mvn` |
-| MySQL | 8.x | 库名必须是 `ruoyi-vue-pro`（`application-local.yaml` 里写死） |
+| MySQL | 8.x | 库名 `ainb-professional-init`（`application-local.yaml` 里写死，见下文[初始化数据库](#初始化数据库)） |
 | Redis | 6+ | 没有 Redis 起不来，`spring.cache.type: REDIS` 是硬依赖 |
 
 **不需要**装的东西（容易白折腾）：Nacos（全仓 pom 零命中）、XXL-Job（用的是 Quartz，且 local profile 直接 `exclude` 了 `QuartzAutoConfiguration`）、RocketMQ / Kafka（WebSocket `sender-type: local`）、对象存储（infra 文件服务可用本地磁盘或数据库）。
 
 ### 初始化数据库
 
-SQL 在 `sql/mysql/`：
+SQL 在 `sql/mysql/`。🔴 **本仓没有任何自动建表机制**（无 Flyway / Liquibase / `spring.sql.init`），库里的表**全部**来自下面的脚本，导错了后端能启动但页面会报「表不存在」。
 
-| 文件 | 作用                               |
-| --- |----------------------------------|
-| `ainb-init.sql` | **主初始化脚本**：本项目开源的全量表结构 + 菜单 + 演示数据 |
+| 文件 | 实测内容 | 什么时候用 |
+| --- | --- | --- |
+| `ainb-professional-init.sql` | 40 MB / **211 张表**，Source Schema `ainb-professional-init`，dump 于 2026-10-22 | 🔴 **全新环境导这个**（库名与 `application-local.yaml` 一致）。⚠️ 但它**完全没有** `system_nav_node`（只有 14270 行被手工补进去的 `infra_form_design.app_nav_node_id`，注释还引用着这张不存在的表），导完必须跑下面的增量脚本 |
+| `sql/mysql/update/*.sql` | 6 个增量迁移（2026-10-24）：`system_nav_node` 建表、导航树种子、App菜单 菜单与资源行、菜单管理拆 Web/App、表单发布到 App 端 | **导完全量后按下方给定顺序跑一遍**，🔴 不能用 `*.sql` 通配（字母序会踩脚本头部声明的前置依赖） |
+| `ainb-init.sql` | 13 MB / **95 张表**，Source Schema `ainb-public-init`，dump 于 2026-10-22；只含 `act_*`(39) / `flw_*`(6) / `graph_*`(2) / `system_*`(34) / `sys_*`(7) / `infra_*`(7) | ⚠️ 见下方红字，**不能单独用来起服务**。它反倒**含** `system_nav_node` 的建表（8477 行）与 App菜单 菜单/资源行，但**零条种子数据** |
+| `quartz.sql` | `qrtz_*` 11 张 | professional dump 已含；local profile 直接 `exclude` 了 `QuartzAutoConfiguration`，一般用不到 |
+| `ruoyi-vue-pro.sql` | 上游基线 | 只用于与上游对比，**不要导** |
+
+🔴 **`ainb-init.sql` 缺 64 张代码里 `@TableName` 声明的表**（全仓 112 张，dump 里只有 95 张，2026-10-25 实测）：`agent_*` 全 16 张、`infra_*` 17 张（含 `infra_data_model` / `infra_form_design` / `infra_data_interface` / `infra_portal` / `infra_bill_template` 这些低代码核心表，也含 `infra_codegen_table` / `infra_codegen_column` —— **连代码生成器自己都不能用**）、`ai_*` 全 13 张、`bpm_*` 11 张、`enlev_demo0*` 5 张，另缺全部 `qrtz_*` 11 张（Quartz 自建表不走 `@TableName`，但 local profile `exclude` 了 `QuartzAutoConfiguration` 所以本地不炸，dev / prod 会）。只导它的话后端能起来，但 **AI / Agent / 工作流 / 低代码四大块页面一律报「表不存在」**。它是 `c3dccc1a82`「区分专业版和开源版」裁剪出来的精简 schema，不是完整初始化脚本。
+
+反过来 `ainb-professional-init.sql` 也不是齐的：它缺 `system_nav_node`（见上表）与 `enlev_demo0*` 那 5 张代码生成示例表。**两份 dump 在 nav-node 这件事上正好是反的** —— 开源版「有新特性、缺平台表」，专业版「平台表齐、停在 nav-node 之前」。
 
 ```bash
 mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 \
-  -e "CREATE DATABASE IF NOT EXISTS \`ruoyi-vue-pro\` DEFAULT CHARACTER SET utf8mb4"
-mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 ruoyi-vue-pro < sql/mysql/ainb-init.sql
+  -e "CREATE DATABASE IF NOT EXISTS \`ainb-professional-init\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 ainb-professional-init < sql/mysql/ainb-professional-init.sql
+
+# 再按【依赖顺序】跑 6 个增量迁移 —— 🔴 顺序不能换成 update/*.sql 通配：
+# 字母序是 form-design-app-nav → menu-manage-split-web-app → nav-node-prune-undelivered
+#        → system-nav-node → system-nav-node-menu → system-nav-node-seed
+# 那会让 menu-manage-split-web-app 跑在它头部声明的 🔴 前置（三个 system-nav-node*）之前，
+# 并让 prune 跑在 seed 之前（等于没裁）。
+U=sql/mysql/update
+for f in $U/2026-10-24-system-nav-node.sql \
+         $U/2026-10-24-system-nav-node-seed.sql \
+         $U/2026-10-24-nav-node-prune-undelivered.sql \
+         $U/2026-10-24-system-nav-node-menu.sql \
+         $U/2026-10-24-menu-manage-split-web-app.sql \
+         $U/2026-10-24-form-design-app-nav.sql; do
+  mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 ainb-professional-init < "$f"
+done
 ```
 
-`sql/` 下另有 `oracle` / `postgresql` / `sqlserver` / `dm` / `kingbase` / `opengauss` / `highgo` / `db2` 八种方言目录与 `sql/tools/convertor.py` 转换脚本（`sql/tools/README.md` 有用法）；**日常开发、单测与手册截图全部只跑 MySQL**，其他方言不保证与 `ainb-init.sql` 同步。
+6 个脚本**都做了幂等处理**（建表用 `IF NOT EXISTS`、加列用 `information_schema` 判重、种子与菜单行开头按语义键清既有行再按显式 id 重插），可重复执行。但其中两个「幂等」是靠**先删后插**实现的，重跑有副作用，脚本头部都写了：`-seed.sql` 会覆盖后台对 app 导航树的人工编辑，`-nav-node-menu.sql` 会清掉指向旧 `sys_resource` 行的 `sys_grant` 授权 —— **只在首次迁移 / 刻意重置时跑**。
+
+🔴 **跑完增量脚本必须重启后端**：`sys_resource` 的祖先链有进程级缓存且无 TTL（`GrantDecisionService#resourceChainCache`），`menu-manage-split-web-app.sql` 改了资源 9000100036 的 `path` / `menu_id`，不重启则非超管的授权判定仍按旧链走。`system_menu` 侧只有 Redis 短 TTL 缓存，不受影响。
+
+导航树种子（`*-nav-node-seed.sql`）灌的是**移动端**的导航节点（裁剪后 4 分组 / 14 子分组 / 64 项），Web 端菜单不读它；不跑的话移动端工作台是空的，Web 端不受影响。
+
+`sql/` 下另有 `oracle` / `postgresql` / `sqlserver` / `dm` / `kingbase` / `opengauss` / `highgo` / `db2` 八种方言目录与 `sql/tools/convertor.py` 转换脚本（`sql/tools/README.md` 有用法）；**日常开发、单测与手册截图全部只跑 MySQL**，其他方言不保证与 `ainb-professional-init.sql` 同步。
 
 ### 确认配置
 
@@ -277,7 +317,7 @@ mysql --default-character-set=utf8mb4 -h127.0.0.1 -uroot -p123456 ruoyi-vue-pro 
 | 配置项 | local 的值 |
 | --- | --- |
 | `server.port` | `48080`（**不在 `application.yaml`**，三个 profile 各写一份） |
-| `spring.datasource.dynamic.datasource.master.url` | `jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?...` |
+| `spring.datasource.dynamic.datasource.master.url` | `jdbc:mysql://127.0.0.1:3306/ainb-professional-init?...` |
 | `spring.datasource.dynamic.datasource.slave` | `lazy: true`，不连也不报错 |
 | `spring.data.redis` | `127.0.0.1:6379` / `database: 0`，`password` 行是注释掉的 |
 
@@ -377,6 +417,34 @@ mvn -pl enlev-server -am -DskipTests spring-boot:run
 | --- | --- |
 | ![资源树授权](.image/grant-tree.jpeg) | ![权限诊断](.image/permission-diag.jpeg) |
 
+### ★ 分端导航树 `system_nav_node`
+
+移动端（`ainb-ui-admin-uniapp`）工作台的菜单**不在前端代码里写死**。早期方案是前端维护一份 `src/pages/index/menu.json` 静态快照（**347 行：14 分组 / 59 子分组 / 274 个导航项**，实测自该文件被删前的 `95426b57^`），代价是每次后端菜单变动都要手工同步，必然漂移。现在改为**服务端下发**（`95426b57`「工作台菜单改为服务端驱动，退役 menu.json」）：登录后按端拉一棵过滤过的导航树，裁剪后规模是 **82 行：4 分组 / 14 子分组 / 64 项**（10 个未交付模块的 265 行被硬删，见 `sql/mysql/update/2026-10-24-nav-node-prune-undelivered.sql`）。
+
+| 关注点 | 实现 |
+| --- | --- |
+| 表 | `system_nav_node` —— 每端一棵**自引用树**（`terminal` + `parent_id`），与 `system_menu` **完全独立**，索引 `idx_terminal_parent(terminal, parent_id)` |
+| 节点类型 | `node_type`：1=分组 2=子分组 3=导航项；只有导航项带 `route`（须命中移动端 `pages.json`） |
+| 端上展示字段 | `icon`（wot-ui 图标名）、`icon_color`、`is_tabbar`（决定 `switchTab` vs `navigateTo`）、`only_pc`（点了跳「仅 PC」提示页）、`query`（如在线表单的 `code=xxx`） |
+| 权限挂接 | `permissions` 是逗号分隔的权限串，**任一命中即可见**，空串=不设门槛。权限串复用 `sys_resource` / `system_menu` 那套，**不另建一套授权模型** |
+| 端点 | `GET /system/nav-node/tree` —— 移动端消费，**仅需登录**，按当前用户授权过滤；`@DataPermission(enable = false)`，与 `get-permission-info` 同源取权限集合 |
+| 编辑器 | `GET /list`（**未过滤**，才能看到全部节点去编辑）+ `GET /get` + `create` / `update` / `update-sort`（拖拽排序，同一事务落库）/ `delete` / `delete-list`，逐个挂 `@PreAuthorize("@ss.hasPermission('system:nav-node:*')")` |
+| 代码 | `NavNodeController` / `NavNodeService(Impl)` / `NavNodeDO` / `NavNodeMapper` / `NavNodeTypeEnum` + 5 个 VO，都在 `enlev-module-system` 的 `permission` 包下；错误码占用 `1-002-036-000` 号段（7 个）；有配套单测 `NavNodeServiceImplTest` |
+| Web 侧入口 | 系统管理 ▸ 菜单管理 ▸ **App菜单**（`src/views/system/navNode/`，菜单 9000050016~019，资源 9000100900~904） |
+
+剪枝是**两条规则叠加**（`NavNodeServiceImpl#buildVisibleChildren`）：
+
+1. 节点自身门槛：`status` 正常 + `visible=1` + `permissions` 命中；
+2. 分组 / 子分组在自身门槛通过后，还须**至少有一个可见子节点**，否则整枝隐藏；导航项只看自身门槛。
+
+因为规则 1 已含 `status`，停用的分组会在这一层被跳过、不再递归其子节点，于是「停用则整枝不展示」自然成立，不需要再单独级联一次。
+
+🔴 **`system_menu` 与 Web 路由生成一字未动**，Web 端零回归；`AuthController` / `AuthConvert` / `getPermissionInfo` 也没碰。两套导航树的边界是：**Web 菜单管后台左侧栏，App菜单管移动端工作台**。`menu_ref_id` 是给「同一能力在两棵树里各有一行」留的指回 `system_menu.id` 的标记位，但**种子里 82 行全为 NULL，且全仓 Java 只有 DO 与两个 VO 声明了这个字段、没有任何 Service 读它** —— 它当前纯粹是「可在编辑器里填、能存能回显」的预留位，不要以为存在某种自动关联或级联判定。
+
+**在线表单也能发布到 App 端**：`infra_form_design.app_nav_node_id` 登记该表单在导航树上的节点编号。发布走**前端编排的两步式** —— `publish` 返回 `needCreateNavNode` 与 `navNodeConfig`，前端调 `/system/nav-node/create` 落地后回调 `POST /infra/form-design/bind-app-nav` 写回编号；下线时把该列显式置 NULL。之所以绕前端，是因为 **infra 不能反向依赖 system**，与既有的 `menu_id` / `bind-menu` 完全同一个范式。
+
+> ⚠️ **`ainb-professional-init.sql`（唯一能起完整服务的那份）里没有这张表**，也没有 App菜单 的 9 行菜单/资源行 —— 它是 10-22 的快照，之后只被手工补进了 `infra_form_design.app_nav_node_id` 一列（14270 行，注释还引用着这张不存在的表）。开源版 `ainb-init.sql` 反倒含建表与那 9 行，但**零条种子数据**，而且它缺 64 张平台表、单独用不起来。所以无论导哪份，都必须按[初始化数据库](#初始化数据库)把 `sql/mysql/update/` 的 6 个脚本按依赖顺序跑一遍，否则 App菜单 页与 `/system/nav-node/tree` 会报表不存在、移动端工作台会是空的。
+
 ### ★ Agent 模块（`enlev-module-agent`）
 
 整个模块自研，上游没有对应物。**独立成模块而不是并进 `enlev-module-ai`**，理由写在 `enlev-module-agent/pom.xml` 的 `<description>` 里：ai 模块的提交全部来自上游且仍在活跃维护，agent 代码若与它同目录交织，每次 merge 都要人工判断。
@@ -413,7 +481,9 @@ mvn -pl enlev-server -am -DskipTests spring-boot:run
 
 ![AI 读数据同样受行级权限约束](.image/agent-safe.jpeg)
 
-**内置知识库**：AI 助手有一个「平台产品手册（AI 助手内置）」知识库，语料是手册仓库的 markdown 源。`enlev.agent.doc.root-path` **必须显式配置**（如 `/`），留空则同步接口直接报错（`AGENT_DOC_ROOT_PATH_MISSING`）；`base-url` 默认 `https://doc.enlev.cn`，用于把相对路径映射成可点链接。同步走诊断端点 `POST /doc-sync`，配 `doc-sync-plan` / `doc-sync-status` / `doc-sync-verify` 三个查询端点，**刻意不做定时 job**（语料只随版本变）。
+**内置知识库**：AI 助手有一个「平台产品手册（AI 助手内置）」知识库，语料是手册仓库的 markdown 源（`xpy-blog/docs/{guide,develop}`，不抓线上 HTML —— 抓回来要过 Tika，抽出的是纯文本、丢标题层级，切分质量明显更差）。`enlev.agent.doc.root-path` **必须显式配置**：留空则同步接口直接报错（`AGENT_DOC_ROOT_PATH_MISSING`），配的不是目录则报 `AGENT_DOC_ROOT_PATH_INVALID`；正确值是手册仓库的 `docs` 目录，本机是 `C:/code/xpy-blog/docs`。`base-url` 默认 `https://doc.enlev.cn`，用于把相对路径映射成可点链接。同步走诊断端点 `POST /doc-sync`，配 `doc-sync-plan` / `doc-sync-status` / `doc-sync-verify` 三个查询端点，**刻意不做定时 job**（语料只随版本变）。
+
+> 🔴 **三个 profile 现在把 `root-path` 配成了 `/`**（`application-{local,dev,prod}.yaml` 的 `enlev.agent.doc.root-path`）。这个值能通过校验 —— `/` 确实是个目录（Windows 下解析成当前盘根）—— 但 `/guide`、`/develop` 都不存在，于是 `planSync` 对每个子目录各记一条「子目录不存在，已跳过」warning、最终扫出 **0 篇**。接口返回 200、计数全 0，看着像「跑成功了、只是暂时没文档」，正是 `AgentDocProperties` 类注释里点名要消灭的那种「配了但不生效」形状，只是这次至少有 warning 可查。部署机的语料路径因环境而异，不宜写死进仓库，因此这里只记明现状、不改配置。
 
 ### AI 域（`enlev-module-ai`）
 
@@ -444,7 +514,7 @@ Flowable 8，`database-schema-update: true`、`history-level: audit`、`check-pr
 
 3. **判断某功能是上游自带还是本项目定制**，看 [内置功能](#-内置功能) 的 ★ 标记与「核心能力详解」一节，不要凭记忆下结论。
 
-4. **两个仓库都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。手册语料在独立的仓库，通过 `enlev.agent.doc.root-path` 指过去。
+4. **`ainb` 与 `ainb-ui-admin-vue3` 都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。产品手册与开发手册在独立的手册仓库 `xpy-blog`（`docs/{guide,develop}`），通过 `enlev.agent.doc.root-path` 指过去。移动端仓库里那个 `ainb-ui-admin-uniapp/docs/` 是 **unibest 骨架自带的上游文档站**（`base/`、`advanced/`、`merge/`、`other/`），讲的是模板工程本身怎么用，**不是**本平台手册，也没有 `guide` / `develop` 两个子目录 —— 别把它当语料指过去。
 
 5. **提交信息格式**（非标准，照抄）：`type（范围）：中文描述`，用**全角括号与全角冒号**。type 取 `feat` / `fix` / `refactor` / `chore` / `docs`，范围用中文（如 `系统`、`平台`、`表单`）。
 
@@ -494,14 +564,14 @@ java -jar enlev-server/target/enlev-server.jar --spring.profiles.active=prod
 
 | 配置项 | 当前 prod 的值 | 必须做什么 |
 | --- | --- | --- |
-| `spring.datasource...master.url` / `username` / `password` | `127.0.0.1:3306/ruoyi-vue-pro`，`root` / `123456` | 换成真实库与账号 |
+| `spring.datasource...master.url` / `username` / `password` | `127.0.0.1:3306/ruoyi-vue-pro`，`root` / `123456` | 换成真实库与账号。⚠️ 只有 prod 还留着上游库名，local / dev 已指向 `ainb-professional-init`，别照抄 prod 的 url |
 | `spring.data.redis` | `127.0.0.1:6379`，`password` 注释掉 | 换地址并**打开密码** |
 | `spring.datasource.druid.stat-view-servlet` | `enabled: true`、`allow` 空（放行所有 IP）、`login-username` / `login-password` **均为空** | 🔴 无口令且对所有 IP 开放的 Druid 控制台。要么关掉，要么配 `allow` 白名单 + 口令 |
 | `enlev.security.mock-enable` | `false` | **必须保持 `false`**（见「确认配置」的 🔴 说明） |
 | `enlev.captcha.enable` | `false`（注释还写着「本地环境」） | 生产按需打开，同时注意前端 `.env.prod` 的 `VITE_APP_CAPTCHA_ENABLE` |
 | `enlev.pay.*-notify-url` | 上游演示用的 `yutou.mynatapp.cc` | 换成自己的回调域名 |
 | `enlev.web.admin-ui.url` | 继承 `application.yaml` 的 `http://dashboard.enlev.cn` | 换成实际后台地址 |
-| `enlev.agent.doc.root-path` | 未配置 | 要用 AI 助手内置知识库就必须配，指向手册仓库的 `docs` 目录 |
+| `enlev.agent.doc.root-path` | `/`（local / dev / prod 三份都一样） | 🔴 这个值等于没配：`/guide`、`/develop` 不存在，同步扫出 0 篇、只在 `doc-sync-plan` 的 warning 里说。改成部署机上手册仓库的 `docs` 目录再跑 `doc-sync`，详见[核心能力详解](#-核心能力详解)的 Agent 一节 |
 | `server.port` | `48080`（每个 profile 各写一份） | 按需调整，并同步前端反代 |
 
 前端生产包发的是**同源相对路径** `/admin-api/...`，所以 nginx 必须把 `/admin-api/` 反代到后端：
@@ -567,7 +637,9 @@ location /admin-api/ {
 | 改了 `codegen/*.vm` 不生效 | 模板在 jar 内，必须重新 `mvn package` 并重启（见「工程约定」第 2 条） |
 | 新增表后单测报奇怪的建表错误 | 忘了补 H2 的 `create_tables.sql` / `clean.sql`（见「测试」） |
 | 页面一切正常但行级过滤没生效 | 权限资源没登记（`sys_resource`），这类失败**不报错**；去权限诊断页查 |
-| AI 助手答不出平台使用问题 | `enlev.agent.doc.root-path` 没配，或配了但没跑 `doc-sync` |
+| 改了 `sys_resource` 的 `path` / `menu_id`，权限判定还是按旧的走 | `GrantDecisionService#resourceChainCache` 是**进程级缓存、没有 TTL**，必须重启后端（`system_menu` 那层只有短 TTL 的 Redis 缓存，容易误以为「等一下就好」） |
+| App菜单 页打不开 / `/system/nav-node/tree` 报表不存在 | 只导了全量 dump、没跑增量脚本。`ainb-professional-init.sql`（唯一能起完整服务的那份）**没有这张表**；开源版 `ainb-init.sql` 有建表但零条种子数据。见[初始化数据库](#初始化数据库) |
+| AI 助手答不出平台使用问题 | `enlev.agent.doc.root-path` 配的是 `/`（三个 profile 都是）：能过校验但扫出 0 篇，只在 `doc-sync-plan` 的 warning 里说。改成手册仓库的 `docs` 目录再跑 `doc-sync` |
 | `mvn clean` 卡住 | 正在运行的 jar 占着文件，先停进程 |
 | agent 里 Spring AI 版本变成 1.1.2 | 该模块 pom 的 `spring-ai-bom` 钉版被删了，那是刻意为之，别改 |
 | 用超管账号测不出任何权限问题 | 超管在决策引擎前就短路放行了，换 `docadmin` / `docsales` / `salesman01` |
@@ -591,12 +663,15 @@ location /admin-api/ {
 | Agent 架构（工具 / ReAct / Plan HITL / 工作流 / 安全 / 计量） | 开发手册 `03-agent/` |
 | 上游各域怎么改 | 开发手册 `04-upstream/` |
 | 构建部署、新增功能端到端、测试规范、坑位索引 | 开发手册 `05-practice/` |
+| 移动端工程结构、请求与登录态、`system_nav_node` 全链路、多端构建与坑位 | [移动端仓库 README](https://gitee.com/enlev/ainb-ui-admin-uniapp)（开发手册的 `05-mobile/` 章正在补） |
 
 ---
 
 ## 🙏 鸣谢
 
-启凌智搭不是从零写出来的。它站在三个优秀的开源项目肩膀上，我们对上游作者的工作抱有真诚的敬意 —— 没有他们的开源，就没有本项目的起点。
+启凌智搭不是从零写出来的。它站在五个优秀的开源项目肩膀上，我们对上游作者的工作抱有真诚的敬意 —— 没有他们的开源，就没有本项目的起点。
+
+其中**只有第一个是本仓库自己的上游**；后四个是同产品 Web 仓与移动端仓的上游，本仓不含它们的任何代码，产物里也没有它们的一个字节（实测 `enlev-server.jar` 的 `BOOT-INF/lib` 下 531 个 jar 全是 Java 侧依赖）。在此一并署名只是为了让「启凌智搭」这个产品整体的归属在一处看全 —— 三个仓各有自己的 `THIRD-PARTY-NOTICES.md` 与 `licenses/`，**三份清单内容不同是应当的**，不要互相对齐成一样。
 
 ### [ruoyi-vue-pro](https://gitee.com/zhijiantianya/ruoyi-vue-pro) · 芋道源码
 
@@ -612,11 +687,39 @@ location /admin-api/ {
 
 本项目表单设计器与运行时的**渲染引擎**。form-create 是一个用 JSON 驱动表单生成与渲染的开源库，配套 [form-create-designer](https://github.com/xaboy/form-create-designer) 提供可视化设计器 —— 这正是「拖拽即设计」能成立的底层原因。
 
-启凌智搭没有把它当 npm 依赖装，而是把 `v3.2.38` 的**源码副本** vendored 进前端仓库的 `src/lib/{form-create,form-designer}/`，并在其外围做了大量适配（自研控件、字段映射一键生成、设计期体检、列表设计、逻辑与扩展）。之所以选源码副本而不是依赖，是为了能在不 fork 上游包的前提下深度改造渲染层；**代价是我们承诺这两个目录与上游保持零 diff**，所有定制都写在外围，升级流程与 copy 白名单记录在 `src/lib/form-create/VENDOR.md`。感谢 [xaboy](https://github.com/xaboy) 与 form-create 社区的长期维护。
+启凌智搭没有把它当 npm 依赖装，而是把 `v3.2.38` 的**源码副本** vendored 进 Web 仓库的 `src/lib/{form-create,form-designer}/`，并在其外围做了大量适配（自研控件、字段映射一键生成、设计期体检、列表设计、逻辑与扩展）。之所以选源码副本而不是依赖，是为了能在不 fork 上游包的前提下深度改造渲染层；**代价是我们承诺这两个目录与上游保持零 diff**，所有定制都写在外围，升级流程与 copy 白名单记录在 `src/lib/form-create/VENDOR.md`。感谢 [xaboy](https://github.com/xaboy) 与 form-create 社区的长期维护。
+
+### [yudao-ui-admin-uniapp](https://gitee.com/yudaocode/yudao-ui-admin-uniapp) · 芋道源码
+
+移动端仓库 `ainb-ui-admin-uniapp` 的**业务页面底座**：`src/pages-*` 各分包、`src/components/yudao-ui/` 下的 `yd-*` 组件、`src/http/` 请求封装与 `src/store/` 状态管理都来自它。它让移动端能直接复用与本仓同一套接口形状、字典约定与分页协议 —— 这也是三仓「同一套后端、同一套权限体系」得以成立的前提。感谢 [芋道源码](https://gitee.com/yudaocode) 与 yudao-ui-admin-uniapp 全体贡献者。
+
+### [unibest](https://github.com/feige996/unibest) · 菲鸽
+
+移动端仓库的**工程骨架**（v4.1.0，MIT，`Copyright (c) 2025 菲鸽`）：Vite 配置、约定式路由（`@uni-helper/vite-plugin-uni-pages` + `definePage`）、UnoCSS 原子化样式、多端构建脚本与 `env/` 分环境叠加。移动端能一套代码同时出 H5、各家小程序与 App，靠的是这层骨架。感谢 [菲鸽](https://github.com/feige996) 与 unibest 社区。
+
+移动端还依赖 DCloud 的 [uni-app](https://github.com/dcloudio/uni-app) 全家桶（**Apache-2.0**）、[`@wot-ui/ui`](https://github.com/wot-ui/wot-ui)（原 wot-design-uni，MIT）与 [z-paging](https://github.com/SmileZXLee/uni-z-paging)（MIT）—— 完整清单在移动端仓自己的 `THIRD-PARTY-NOTICES.md`，本仓不重复收录。
 
 ### 其他开源组件
 
-本项目还依赖 Spring Boot、Spring AI、Spring AI Alibaba、Flowable、MyBatis Plus、Redisson、GraalVM、Vue、Vite、Element Plus、Pinia、UnoCSS、bpmn-js、ECharts、Monaco Editor 等大量第三方开源组件。各组件按其原始许可协议授权，完整协议文本与版权声明见 [`licenses/`](./licenses) 目录与 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
+本仓库产物的第三方构成是**实测**出来的，不是凭印象列的：`mvn dependency:list -DincludeScope=runtime` 解析出 **528 个坐标**，`enlev-server.jar` 的 `BOOT-INF/lib` 下实打实躺着 **531 个 jar / ≈325 MB**（其中 19 个是本项目自己的模块）。协议分布以 **Apache-2.0（427 项）** 为主，其次 MIT（26）、BSD 系（16）、UPL-1.0（10，GraalVM）、EDL-1.0（7，JAXB / Angus Mail）。
+
+主力组件：Spring Boot 3.5.15、Spring AI 1.1.8、Spring AI Alibaba 1.1.2.2、Flowable 8.0.0、MyBatis-Plus 3.5.16、Redisson 4.6.1、Druid 1.2.28、GraalVM Polyglot 24.1.2、Tika 3.3.1、Quartz 2.5.2、springdoc-openapi 2.8.17、Hutool 5.8.46。
+
+🔴 **其中若干项不是宽松协议，再分发前必须自行确认**，已在 notices §5 逐条点名并给出来源链与处置建议：
+
+| 构件 | 条款 | 为什么值得单独说 |
+| --- | --- | --- |
+| `ojdbc11` / `ucp` / `oracle-spring-boot-starter-ucp` | **Oracle FUTC**（专有免费条款，**不是开源协议**） | 项目主动把 `ojdbc8` 设成了 `optional`，但 `ojdbc11` 又从 `dynamic-datasource` 传递进来了，共 8.8 MB |
+| `truffle-enterprise` | **GraalVM GFTC**（专有免费条款） | `polyglot` / `js` 本身可选 UPL-1.0 或 MIT，但这个传递依赖**只有 GFTC 一条** |
+| `junrar` | **UnRar License** | 含 RAR 压缩算法的使用限制条款 |
+| `mysql-connector-j` | **GPL-2.0 + Universal FOSS Exception** | 例外条款允许与 MIT 项目组合分发，但 GPL 本体仍在 |
+| `justauth-spring-boot-starter` / `simple-http` | **LGPL-3.0** | 三方登录；作为库依赖使用符合 LGPL 的动态链接语义 |
+| `aspectjweaver` | **EPL-2.0** | 弱 copyleft，作用于「模块」粒度，本项目未修改其源码 |
+| `hutool-all` | **MulanPSL-2.0**（木兰宽松许可证） | 常被误传成 MPL-2.0，实测 pom 声明的是木兰宽松；`org.dromara.hutool:*` 6.0.0-M22 则是 Apache-2.0 |
+
+各组件**按其原始许可协议授权，不因本项目以 MIT 发布而变成 MIT**。逐组件的版本、版权行、协议归类、来源链与判定依据见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)，29 份协议全文见 [`licenses/`](./licenses)（每份都记了取自哪个 jar 或哪个官方地址）。
+
+⚠️ 本仓的 notices 与 `licenses/` **只覆盖后端产物**。Vue、Element Plus、bpmn-js、uni-app、wot-ui 这些前端组件一个字节都不在 `enlev-server.jar` 里，因此**不出现在本清单**；它们在 Web 仓与移动端仓各自的 notices 里。
 
 ---
 
@@ -624,6 +727,6 @@ location /admin-api/ {
 
 本项目以 **[MIT 协议](./LICENSE)** 开源，Copyright (c) 2026 启凌。
 
-个人与企业可 100% 免费使用，可自由复制、修改、分发，也可用于商业用途。本项目派生自上游 MIT 项目并内嵌 MIT 协议的第三方源码副本，完整归属见 [🙏 鸣谢](#-鸣谢)。
+个人与企业可 100% 免费使用，可自由复制、修改、分发，也可用于商业用途。本项目派生自上游 MIT 项目（`ruoyi-vue-pro`），完整归属见 [🙏 鸣谢](#-鸣谢)。
 
-[THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 按**产品整体**口径维护，因此也列了 Element Plus、Vue 等前端侧组件；各组件一律按其原始许可协议授权。
+⚠️ **MIT 授权只覆盖本项目自己的代码，不覆盖第三方组件**。[THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 按**本仓库产物**口径维护（不是产品整体口径）：它只列 `enlev-server.jar` 里实际打进去的 512 个第三方 jar，前端组件一个不列。再分发时请连同它与 [`licenses/`](./licenses) 一起分发，并特别注意 §5 点名的那几项**非宽松协议**构件。
