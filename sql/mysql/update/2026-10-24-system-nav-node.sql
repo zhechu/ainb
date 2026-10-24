@@ -1,14 +1,30 @@
 -- ----------------------------
 -- 增量迁移：分端导航树 system_nav_node（「移动端优化方案」§4.4.2）
--- 供【已部署环境】执行；全新环境跑 ainb-init.sql 即可，不需要本脚本。
+-- 供【已部署环境】执行。
+--
+-- 🔴 「全新环境不需要本脚本」这个结论只在一种情况下成立：导的是 ainb-init.sql
+--    （开源版精简 dump，8477 行有本表的 DROP+CREATE）。但那份 dump 只有 95 张表、
+--    缺 64 张代码里 @TableName 声明的表（全部 agent_* / ai_* / bpm_*，以及
+--    infra_form_design / infra_data_model / infra_data_interface / infra_portal /
+--    infra_bill_template 等低代码表与全部 qrtz_*），单导它后端能起来但
+--    AI / Agent / 工作流 / 低代码四大块一律报「表不存在」。
+--    真正能起完整服务的 ainb-professional-init.sql（211 张表）【不含本表】
+--    —— 它只被手工补进了 infra_form_design.app_nav_node_id 一列（14270 行），
+--    而那一列的注释还引用着这张不存在的表。导它之后【仍须跑本脚本】。
+--    （缺失口径经实测：全仓 @TableName 声明 112 张，ainb-init.sql 只建了 95 张，
+--      差集 64 张 = agent_* 16 + infra_* 17 + ai_* 13 + bpm_* 11 + enlev_demo0* 5 + 测试用 2。）
 --
 -- 🔴 与全量脚本不同：这里【不 DROP】—— 已部署环境重跑本脚本不能清空既有导航数据。
 --    故用 CREATE TABLE IF NOT EXISTS，可安全重复执行。
 -- 🔴 无 Flyway/Liquibase，本脚本需人工在目标库执行一次。
 -- 🔴 Web 侧零回填：system_menu 一字不动，本脚本只新增移动端那一棵树。
 --
--- 数据种子（把 menu.json 267 项灌进 terminal='app'）属于【迁移】而非 DDL，
+-- 数据种子（把 menu.json 灌进 terminal='app'）属于【迁移】而非 DDL，
 -- 见同目录 *-nav-node-seed.sql，人工核对后单独执行。
+-- 🔴 六个脚本的执行顺序：本脚本 → -seed.sql → nav-node-prune-undelivered.sql
+--    → -nav-node-menu.sql → menu-manage-split-web-app.sql → form-design-app-nav.sql。
+--    不能用 update/*.sql 通配跑 —— 字母序会让 menu-manage-split-web-app 跑在它头部
+--    声明的前置（三个 system-nav-node*）之前，并让 prune 跑在 seed 之前（等于没裁）。
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS `system_nav_node`  (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '节点ID',

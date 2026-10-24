@@ -1,7 +1,15 @@
 -- ----------------------------
 -- 增量迁移：注册「移动端导航」Web 编辑器页（system_nav_node 的后台维护入口）
--- 「移动端优化方案」§4.6 Phase B1。供【已部署环境】执行；全新环境跑 ainb-init.sql 即可
--- （同样的 9 行已并入 ainb-init.sql 的 system_menu / sys_resource 段）。
+-- 「移动端优化方案」§4.6 Phase B1。供【已部署环境】执行。
+--
+-- 🔴 头部原写「全新环境跑 ainb-init.sql 即可」，那句话只在导 ainb-init.sql 时成立
+--    （本脚本的 9 行 —— system_menu 9000050016~19 与 sys_resource 9000100900~904 ——
+--     确已并入它的 system_menu / sys_resource 段，且那份 dump 还含 system_nav_node 建表）。
+--    但 ainb-init.sql 只有 95 张表、缺 64 张代码里 @TableName 声明的表，单导它起不来完整服务；
+--    真正能起服务的 ainb-professional-init.sql（211 张表）里这 9 行【一行都没有】，
+--    连 system_nav_node 表都没有。导它之后【仍须跑本脚本】。
+--    两份 dump 在 nav-node 这件事上正好是反的：一份「有新特性、缺平台表」，
+--    一份「平台表齐、停在 nav-node 之前」。
 --
 -- 🔴 前置：先执行同目录 2026-10-24-system-nav-node.sql（建表）与 -seed.sql（灌 app 树）。
 --    本脚本只负责让「编辑器页」出现在 Web 后台并可被授权，不写 system_nav_node 数据。
