@@ -5,6 +5,7 @@ import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.formdesign.FormDesignMenuDO;
 import cn.enlev.ainb.module.infra.dal.mysql.formdesign.FormDesignMapper;
 import cn.enlev.ainb.module.infra.dal.mysql.formdesign.FormDesignMenuMapper;
+import cn.enlev.ainb.module.infra.controller.admin.formdesign.vo.FormDesignUnpublishRespVO;
 import cn.enlev.ainb.module.infra.enums.ErrorCodeConstants;
 import cn.enlev.ainb.module.infra.enums.artifact.ArtifactSourceEnum;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.file.RichContentGuard;
@@ -109,12 +110,22 @@ public class FormDesignUnpublishTest extends BaseDbUnitTest {
      * @param menuIds 发布时前端建好的菜单编号，第一个是菜单本体、其余是按钮权限
      */
     private FormDesignDO givenPublishedWithMenus(String code, List<Long> menuIds) {
+        return givenPublished(code, menuIds, null);
+    }
+
+    /**
+     * 同 {@link #givenPublishedWithMenus}，额外带上「已发布到 App 端」的导航节点编号
+     *
+     * @param appNavNodeId 发布时前端建好的导航节点编号；null 表示没发布过 App 端
+     */
+    private FormDesignDO givenPublished(String code, List<Long> menuIds, Long appNavNodeId) {
         FormDesignDO formDesign = insertDraft(code);
         FormDesignDO published = new FormDesignDO();
         published.setId(formDesign.getId());
         published.setStatus(1);
         published.setPublishedVersion(1);
         published.setMenuId(menuIds.get(0));
+        published.setAppNavNodeId(appNavNodeId);
         published.setVersion(formDesign.getVersion());
         formDesignMapper.updateById(published);
 
@@ -146,10 +157,11 @@ public class FormDesignUnpublishTest extends BaseDbUnitTest {
         assertEquals(9100000001L, published.getMenuId());
         assertEquals(3, formDesignMenuMapper.selectListByDesignId(published.getId()).size());
 
-        List<Long> reclaimed = formDesignService.unpublish(published.getId());
+        FormDesignUnpublishRespVO reclaimed = formDesignService.unpublish(published.getId());
 
         // 1. 交还给前端去删的菜单编号，必须是全部 3 个、且顺序与登记时一致
-        assertEquals(List.of(9100000001L, 9100000002L, 9100000003L), reclaimed);
+        assertEquals(List.of(9100000001L, 9100000002L, 9100000003L), reclaimed.getMenuIds());
+        assertNull(reclaimed.getAppNavNodeId(), "没发布过 App 端时不该交还导航节点编号");
 
         // 2. 🔴 重新从库里读：menu_id 必须真的是 NULL
         FormDesignDO after = formDesignMapper.selectById(published.getId());
@@ -166,6 +178,30 @@ public class FormDesignUnpublishTest extends BaseDbUnitTest {
         // 3. 🔴 死循环被打开：下线之后这张表单必须能删掉
         formDesignService.deleteFormDesign(published.getId());
         assertNull(formDesignMapper.selectById(published.getId()), "软删之后应查不到");
+    }
+
+    /**
+     * 🔴 app_nav_node_id 与 menu_id 是同一条红线、同一个坑
+     *
+     * <p>漏掉 unpublish wrapper 里那句 {@code .set(FormDesignDO::getAppNavNodeId, null)} 的话，
+     * 下线之后移动端导航树上还挂着这个入口，点进去是一个已下线的表单 —— 不报错、只是白屏。
+     * 与主用例一样，断言必须重新从库里读，不看内存对象。
+     */
+    @Test
+    @DisplayName("🔴 下线之后 app_nav_node_id 必须为 NULL，且编号交还前端去删导航节点")
+    void testUnpublishClearsAppNavNodeId() {
+        FormDesignDO published = givenPublished("unpublish_clear_app_nav",
+                List.of(9100000031L, 9100000032L), 9200000001L);
+        assertEquals(9200000001L, published.getAppNavNodeId());
+
+        FormDesignUnpublishRespVO reclaimed = formDesignService.unpublish(published.getId());
+
+        assertEquals(9200000001L, reclaimed.getAppNavNodeId(),
+                "导航节点编号必须交还前端，否则移动端那棵树上会留一个点进去已下线的入口");
+        FormDesignDO after = formDesignMapper.selectById(published.getId());
+        assertNull(after.getAppNavNodeId(),
+                "app_nav_node_id 没被清掉 —— 与 menu_id 同一个坑：setAppNavNodeId(null) + updateById"
+                        + " 会被 MP 的 NOT_NULL 策略静默吞掉，必须走 LambdaUpdateWrapper#set");
     }
 
     /**
