@@ -30,7 +30,11 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SqlExecutorIntegrationTest {
 
-    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro"
+    // 🔴 库名要跟 application-local.yaml 的 master.url 一致。曾写死旧库 ruoyi-vue-pro，
+    //    而下面 canConnect() 走的是 Assumptions.assumeTrue —— 连不上是【静默跳过】不是失败，
+    //    于是新机器上（只建了 ainb-professional-init）这个集成测试会一直绿着不跑。
+    //    本测试自建并自删 zz_di_order / zz_di_order_item，落到哪个库都不污染业务表。
+    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ainb-professional-init"
             + "?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true";
     private static final String MAIN_TABLE = "zz_di_order";
     private static final String ITEM_TABLE = "zz_di_order_item";
