@@ -50,8 +50,18 @@ public class AiModelTestRespVO {
     @Schema(description = "密钥当前启用状态（事实回显）", example = "0")
     private Integer keyStatus;
 
-    @Schema(description = "成功时的回复片段，截断 200 字", example = "pong")
+    @Schema(description = "成功时的回复片段，截断 200 字；向量模型这一格放的是维度等可核对的事实", example = "pong")
     private String reply;
+
+    /**
+     * 🔴 只对向量模型（{@code type=5}）有值。回显它不是为了好看：
+     * {@code SimpleVectorStore} 的向量文件按 <b>Java 类名</b>而不是模型名命名，
+     * 所有通义 embedding 模型共用同一个 {@code simple_DashScopeEmbeddingModel.json}。
+     * 换模型前先比这一格 —— 维度不一致就意味着切换会把两个不兼容的向量空间混进同一个文件，
+     * 而检索不会报错，只会静默地返回不相关的段落。
+     */
+    @Schema(description = "向量维度；非向量模型为 null", example = "1024")
+    private Integer embeddingDimensions;
 
     @Schema(description = "输入 token 用量；厂商未返回时为 null", example = "12")
     private Integer promptTokens;

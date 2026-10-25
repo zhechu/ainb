@@ -1,5 +1,6 @@
 package cn.enlev.ainb.module.ai.service.model;
 
+import cn.enlev.ainb.module.ai.enums.model.AiModelTypeEnum;
 import cn.enlev.ainb.module.ai.enums.model.AiPlatformEnum;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.AiModelFactory;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.midjourney.api.MidjourneyApi;
@@ -27,15 +28,21 @@ import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingOptions;
+import org.springframework.ai.embedding.EmbeddingRequest;
+import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.image.ImageModel;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -45,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 import static cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.enlev.ainb.module.ai.enums.ErrorCodeConstants.*;
@@ -251,11 +259,6 @@ public class AiModelServiceImpl implements AiModelService {
         AiModelTestRespVO respVO = new AiModelTestRespVO().setSuccess(false).setTimedOut(false)
                 .setPlatform(model.getPlatform()).setModel(model.getModel())
                 .setModelStatus(model.getStatus());
-        // 端点路由是本模块自己算出来的，属于证据不是推测：排查 400「url error, please check url」时，
-        // 最需要知道的就是它被路由到了多模态还是文本端点。非通义平台没有这个分档，留 null
-        if (AiPlatformEnum.TONG_YI.getPlatform().equals(model.getPlatform())) {
-            respVO.setMultiModel(AiUtils.isTongYiMultiModel(model.getModel()));
-        }
 
         // 2. 密钥：同上，用非校验版 getApiKey，禁用密钥也照测
         AiApiKeyDO apiKey = apiKeyService.getApiKey(model.getKeyId());
@@ -264,7 +267,40 @@ public class AiModelServiceImpl implements AiModelService {
         }
         respVO.setKeyStatus(apiKey.getStatus());
 
-        // 3. 客户端 + Prompt
+        // 3. 🔴 按模型类型分流：不同类型的「调通」判据完全不同，不能共用一条 chat 路径。
+        //    改之前这里无条件建 ChatModel，于是向量模型（type=5）被拿它的 embedding 模型名
+        //    去打平台的【对话】端点，厂商回一句 400，前端显示「模型不可用」——
+        //    把「测试方式不对」误报成「模型坏了」，管理员会照着错的方向反复启停一个正常的模型
+        //    （与本模块「不替 error 编病因」那条纪律是同一件事）。
+        //    实测形态：9 个启用的向量模型点测试全部「连不上」，而同一个密钥下的对话模型全部正常。
+        Integer type = model.getType();
+        if (AiModelTypeEnum.EMBEDDING.getType().equals(type)) {
+            return testEmbeddingModel(respVO, model, apiKey, timeoutSeconds);
+        }
+        if (!AiModelTypeEnum.CHAT.getType().equals(type)) {
+            // 图片 / 语音 / 视频 / 重排序各自有独立端点，本端点一个都不打。
+            // 明确说「不支持」，而不是拿它们的模型名去撞对话端点、再把撞出来的 400 当成结论回显
+            return respVO.setErrorMsg(StrUtil.format(
+                    "模型类型「{}」暂不支持连通性测试：本端点只会打【对话】与【向量】两类端点。"
+                            + "拿 {} 模型的标识去打对话端点只会得到一句厂商 400，那说明的是测试方式不对，不是模型坏了",
+                    describeModelType(type), describeModelType(type)));
+        }
+        return testChatModel(respVO, model, apiKey, timeoutSeconds);
+    }
+
+    /**
+     * 测对话模型（{@code type=1}）
+     */
+    private AiModelTestRespVO testChatModel(AiModelTestRespVO respVO, AiModelDO model, AiApiKeyDO apiKey,
+                                            Integer timeoutSeconds) {
+        // 端点路由是本模块自己算出来的，属于证据不是推测：排查 400「url error, please check url」时，
+        // 最需要知道的就是它被路由到了多模态还是文本端点。非通义平台没有这个分档，留 null。
+        // 🔴 只在对话分支里设：向量模型压根没有「多模态端点」这一档，
+        //    给它回显一个 false 等于替厂商编一个它没说过的结论
+        if (AiPlatformEnum.TONG_YI.getPlatform().equals(model.getPlatform())) {
+            respVO.setMultiModel(AiUtils.isTongYiMultiModel(model.getModel()));
+        }
+
         final ChatModel chatModel;
         final Prompt prompt;
         try {
@@ -282,7 +318,55 @@ public class AiModelServiceImpl implements AiModelService {
         // 这里回显的是 prompt 里那份真正要发出去的 options，不是重新算一遍 —— 见 AiUtils#getTongYiEnableThinking
         respVO.setEnableThinking(AiUtils.getTongYiEnableThinking(prompt.getOptions()));
 
-        // 4. 提交到有界池 + 硬超时
+        return invokeProbe(respVO, timeoutSeconds, () -> chatModel.call(prompt),
+                (vo, response) -> fillChatTestSuccess(vo, response));
+    }
+
+    /**
+     * 测向量模型（{@code type=5}）
+     *
+     * <p>🔴 探活形态照抄生产，不自己发明：{@code SimpleVectorStore} 入库走
+     * {@code EmbeddingModel#embed(Document)}、检索走 {@code embed(String)}，两者最终都落到
+     * {@code call(new EmbeddingRequest(texts, EmbeddingOptions.builder().build()))}
+     * （已用 javap 对 spring-ai 1.1.8 的 {@code EmbeddingModel} 默认方法逐条核对）。
+     * 这里直接调最后那一层 {@code call}，为的是顺带拿到 {@code EmbeddingResponse} 里的用量与维度 ——
+     * 走 {@code embed(String)} 只能拿到一个 {@code float[]}，看不出厂商按多少 token 计的费。
+     *
+     * <p>🔴 回显维度不是装饰：{@code SimpleVectorStore} 的向量文件按 <b>Java 类名</b>而不是模型名命名
+     * （见 {@code AiModelFactoryImpl#buildSimpleVectorStore}），所有通义 embedding 模型共用同一个
+     * {@code simple_DashScopeEmbeddingModel.json}。换模型前先看这一格 ——
+     * 两个模型维度不一致，就是「切换会把两个不兼容的向量空间混进同一个文件」的硬证据。
+     */
+    private AiModelTestRespVO testEmbeddingModel(AiModelTestRespVO respVO, AiModelDO model, AiApiKeyDO apiKey,
+                                                 Integer timeoutSeconds) {
+        final EmbeddingModel embeddingModel;
+        try {
+            AiUtils.validateApiKey(apiKey.getApiKey());
+            embeddingModel = modelFactory.getOrCreateEmbeddingModel(
+                    AiPlatformEnum.validatePlatform(apiKey.getPlatform()), apiKey.getApiKey(), apiKey.getUrl(),
+                    model.getModel());
+        } catch (Exception ex) {
+            return respVO.setErrorMsg(abbreviate(describeError(ex), TEST_ERROR_MAX_LENGTH));
+        }
+
+        return invokeProbe(respVO, timeoutSeconds,
+                () -> embeddingModel.call(new EmbeddingRequest(
+                        List.of(TEST_PROMPT), EmbeddingOptions.builder().build())),
+                (vo, response) -> fillEmbeddingTestSuccess(vo, response));
+    }
+
+    /**
+     * 探活的公共骨架：有界线程池 + 硬超时 + 结构化失败
+     *
+     * <p>对话与向量两类模型共用这一层。它们「怎么算调通」不同，但「在哪儿等、等多久、
+     * 等不到怎么报、池满怎么报」完全相同 —— 抄两份的代价是这两份迟早漂移，
+     * 而漂移的表现恰好是「一类模型测得准、另一类测不准」，最难归因。
+     *
+     * @param probe     真正发请求的那一下，在池线程上执行
+     * @param onSuccess 调通之后填类型专属字段（{@code success} 与 {@code durationMs} 由本方法填）
+     */
+    private <R> AiModelTestRespVO invokeProbe(AiModelTestRespVO respVO, Integer timeoutSeconds,
+                                              Callable<R> probe, BiConsumer<AiModelTestRespVO, R> onSuccess) {
         int timeout = clampTimeout(timeoutSeconds);
         // 🔴 租户编号必须在 Servlet 线程上捕获。自建线程池会丢租户上下文 ——
         //    AgentDiagnosticController 的类注释里用实验钉死过：池化线程在任何请求到达之前
@@ -290,14 +374,14 @@ public class AiModelServiceImpl implements AiModelService {
         //    但客户端内部的拦截器与埋点未必，所以照旧重建。
         //    🔴 用 TenantUtils.execute(tenantId, ...) 而不是 executeIgnore —— 后者整体关掉租户隔离
         Long tenantId = TenantContextHolder.getTenantId();
-        AtomicReference<ChatResponse> responseRef = new AtomicReference<>();
+        AtomicReference<R> resultRef = new AtomicReference<>();
         AtomicReference<Throwable> errorRef = new AtomicReference<>();
         long startNanos = System.nanoTime();
         Future<?> future;
         try {
             future = TEST_POOL.submit(() -> TenantUtils.execute(tenantId, () -> {
                 try {
-                    responseRef.set(chatModel.call(prompt));
+                    resultRef.set(probe.call());
                 } catch (Throwable ex) {
                     // 🔴 自己接住，不用 TenantUtils.execute(Callable) 那一档：
                     //    它会把异常包成 RuntimeException，于是「逐字带回厂商原文」
@@ -321,7 +405,9 @@ public class AiModelServiceImpl implements AiModelService {
                         .setErrorMsg(abbreviate(describeError(error), TEST_ERROR_MAX_LENGTH))
                         .setFailureReason(AiModelFailureReason.classify(error).name());
             }
-            return fillTestSuccess(respVO, responseRef.get(), durationMs);
+            respVO.setSuccess(true).setDurationMs(durationMs);
+            onSuccess.accept(respVO, resultRef.get());
+            return respVO;
         } catch (TimeoutException ex) {
             // 🔴 cancel(true) 未必能中断底层 HTTP 调用（见 TEST_POOL 的 javadoc），
             //    但至少让它别再往回写结果
@@ -340,6 +426,20 @@ public class AiModelServiceImpl implements AiModelService {
             return respVO.setDurationMs(elapsedMillis(startNanos))
                     .setErrorMsg(abbreviate(describeError(cause), TEST_ERROR_MAX_LENGTH));
         }
+    }
+
+    /**
+     * 模型类型的中文名，用于「本类型不支持测试」那句话
+     *
+     * <p>回显中文名而不是裸数字：管理员在列表页看到的是「向量」「重排序」，
+     * 这里蹦一个 6 出来对不上号。取不到就退回裸值，不编名字。
+     */
+    private static String describeModelType(Integer type) {
+        return Arrays.stream(AiModelTypeEnum.values())
+                .filter(item -> item.getType().equals(type))
+                .map(AiModelTypeEnum::getName)
+                .findFirst()
+                .orElse(String.valueOf(type));
     }
 
     /**
@@ -366,8 +466,10 @@ public class AiModelServiceImpl implements AiModelService {
                 model.getModel(), model.getTemperature(), maxTokens, null, null, null));
     }
 
-    private AiModelTestRespVO fillTestSuccess(AiModelTestRespVO respVO, ChatResponse response, long durationMs) {
-        respVO.setSuccess(true).setDurationMs(durationMs);
+    /**
+     * 对话模型调通之后填的字段。{@code success} 与 {@code durationMs} 已由 {@link #invokeProbe} 填好
+     */
+    private static void fillChatTestSuccess(AiModelTestRespVO respVO, ChatResponse response) {
         String content = AiUtils.getChatResponseContent(response);
         // 空回复也判「调通」：HTTP 层面厂商接受了这个平台/模型/端点组合，配置是对的。
         // 但要把「一个字都没回」显式说出来，不能让它看着像一次正常的成功
@@ -377,7 +479,30 @@ public class AiModelServiceImpl implements AiModelService {
             Usage usage = response.getMetadata().getUsage();
             respVO.setPromptTokens(usage.getPromptTokens()).setCompletionTokens(usage.getCompletionTokens());
         }
-        return respVO;
+    }
+
+    /**
+     * 向量模型调通之后填的字段
+     *
+     * <p>{@code reply} 这一格对向量模型不是「回复」，但它是弹窗里唯一一块能放结论的地方，
+     * 所以拿它回一句可核对的事实（维度）而不是留空 —— 留空会让「模型可用」这个绿条没有任何佐证。
+     * {@code completionTokens} 刻意不填：向量模型不生成 token，填 0 会被读成「厂商说输出是 0」。
+     */
+    private static void fillEmbeddingTestSuccess(AiModelTestRespVO respVO, EmbeddingResponse response) {
+        if (response == null) {
+            respVO.setReply("（厂商返回了空响应）");
+            return;
+        }
+        Embedding embedding = response.getResult();
+        if (embedding != null && embedding.getOutput() != null) {
+            respVO.setEmbeddingDimensions(embedding.getOutput().length);
+        }
+        respVO.setReply(respVO.getEmbeddingDimensions() == null
+                ? "（厂商返回了响应，但里面没有向量）"
+                : StrUtil.format("向量生成成功，维度 {}", respVO.getEmbeddingDimensions()));
+        if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
+            respVO.setPromptTokens(response.getMetadata().getUsage().getPromptTokens());
+        }
     }
 
     private static int clampTimeout(Integer timeoutSeconds) {
