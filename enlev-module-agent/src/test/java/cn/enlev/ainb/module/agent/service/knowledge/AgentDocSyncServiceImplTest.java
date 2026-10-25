@@ -429,9 +429,7 @@ public class AgentDocSyncServiceImplTest extends BaseMockitoUnitTest {
         //    用例验的是「模型缺失时不删」，而不是「语料扫不到时不删」，看着绿其实白测
         //    （本次改造的反向验证就是这么把它抓出来的）。守卫生效时它们一次都不该被调用，
         //    故必须 lenient，否则 STRICT_STUBS 会把它们判成多余桩。
-        AiModelApi.AiModelSimpleRespDTO model = new AiModelApi.AiModelSimpleRespDTO();
-        model.setId(EMBEDDING_MODEL_ID);
-        lenient().when(modelApi.getEnabledModelList(5)).thenReturn(List.of(model));
+        lenient().when(modelApi.selectUsableEmbeddingModelId(null)).thenReturn(EMBEDDING_MODEL_ID);
         lenient().when(ragApi.getOrCreateKnowledge(anyString(), anyString(), eq(EMBEDDING_MODEL_ID),
                 anyInt(), anyDouble())).thenReturn(KNOWLEDGE_ID);
         lenient().when(ragApi.deleteDocumentByName(anyLong(), anyString())).thenReturn(1);
@@ -452,7 +450,7 @@ public class AgentDocSyncServiceImplTest extends BaseMockitoUnitTest {
         //    用 any() 而不是 anyLong()/anyInt()：never() 的语义是「一次都没调过」，
         //    而 anyLong() 不匹配 null，万一将来传了 null 进来，这条断言会假绿
         verify(ragApi, never()).getOrCreateKnowledge(any(), any(), any(), any(), any());
-        verify(modelApi, never()).getEnabledModelList(anyInt());
+        verify(modelApi, never()).selectUsableEmbeddingModelId(any());
         assertEquals(1, result.getFailures().size());
         assertTrue(result.getFailures().get(0).contains("root-path"),
                 "要说清去改哪个配置项，不是只说「失败了」");
@@ -515,13 +513,11 @@ public class AgentDocSyncServiceImplTest extends BaseMockitoUnitTest {
         Files.writeString(file, content, StandardCharsets.UTF_8);
     }
 
-    /** 知识库已存在 + 一个可用的向量模型 + 库里的「文档名 → hash」 */
+    /** 知识库已存在 + 一个探得通的向量模型 + 库里的「文档名 → hash」 */
     private void stubKnowledgeWith(Map<String, String> hashes) {
         when(ragApi.findKnowledgeIdByName(docProperties.getKnowledgeName())).thenReturn(KNOWLEDGE_ID);
         when(ragApi.getDocumentContentHashes(KNOWLEDGE_ID)).thenReturn(hashes);
-        AiModelApi.AiModelSimpleRespDTO model = new AiModelApi.AiModelSimpleRespDTO();
-        model.setId(EMBEDDING_MODEL_ID);
-        when(modelApi.getEnabledModelList(5)).thenReturn(List.of(model));
+        when(modelApi.selectUsableEmbeddingModelId(null)).thenReturn(EMBEDDING_MODEL_ID);
         when(ragApi.getOrCreateKnowledge(anyString(), anyString(), eq(EMBEDDING_MODEL_ID),
                 anyInt(), anyDouble())).thenReturn(KNOWLEDGE_ID);
     }

@@ -15,12 +15,15 @@ import cn.enlev.ainb.module.ai.controller.admin.knowledge.vo.segment.AiKnowledge
 import cn.enlev.ainb.module.ai.dal.dataobject.knowledge.AiKnowledgeDO;
 import cn.enlev.ainb.module.ai.dal.dataobject.knowledge.AiKnowledgeDocumentDO;
 import cn.enlev.ainb.module.ai.dal.dataobject.knowledge.AiKnowledgeSegmentDO;
+import cn.enlev.ainb.module.ai.dal.dataobject.model.AiModelDO;
+import cn.enlev.ainb.module.ai.dal.mysql.knowledge.AiKnowledgeMapper;
 import cn.enlev.ainb.module.ai.dal.mysql.knowledge.AiKnowledgeSegmentMapper;
 import cn.enlev.ainb.module.ai.enums.AiDocumentSplitStrategyEnum;
 import cn.enlev.ainb.module.ai.service.knowledge.bo.AiKnowledgeSegmentSearchReqBO;
 import cn.enlev.ainb.module.ai.service.knowledge.bo.AiKnowledgeSegmentSearchRespBO;
 import cn.enlev.ainb.module.ai.service.knowledge.splitter.MarkdownQaSplitter;
 import cn.enlev.ainb.module.ai.service.knowledge.splitter.SemanticTextSplitter;
+import cn.enlev.ainb.module.ai.service.model.AiEmbeddingFailoverService;
 import cn.enlev.ainb.module.ai.service.model.AiModelService;
 import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
 import com.alibaba.cloud.ai.model.RerankModel;
@@ -73,12 +76,30 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
     private AiKnowledgeSegmentMapper segmentMapper;
 
     @Resource
+    private AiKnowledgeMapper knowledgeMapper;
+
+    @Resource
     private AiKnowledgeService knowledgeService;
     @Resource
     @Lazy // 延迟加载，避免循环依赖
     private AiKnowledgeDocumentService knowledgeDocumentService;
     @Resource
     private AiModelService modelService;
+    @Resource
+    private AiEmbeddingFailoverService embeddingFailoverService;
+
+    /**
+     * 自己的代理，只为让 {@code reindexByKnowledgeIdAsync} 上的 {@code @Async} 真的生效
+     *
+     * <p>🔴 直接 {@code this.reindexByKnowledgeIdAsync(...)} 是<b>不走代理</b>的，
+     * 于是「异步」变成同步：迁移会在灌库那条线程上把整个知识库重嵌完才返回。
+     * 而本类的调用方 {@code createKnowledgeSegmentBySplitContent} 自己就跑在 {@code @Async} 线程上，
+     * 一次灌库 125 篇文档，同步重嵌会把异步线程池占满。
+     * 自注入 + {@code @Lazy} 与本类既有的 {@code knowledgeDocumentService} 同一写法。
+     */
+    @Resource
+    @Lazy
+    private AiKnowledgeSegmentService self;
 
     @Resource
     private TokenCountEstimator tokenCountEstimator;
@@ -96,30 +117,45 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
         // 1. 校验
         AiKnowledgeDocumentDO documentDO = knowledgeDocumentService.validateKnowledgeDocumentExists(documentId);
         AiKnowledgeDO knowledgeDO = knowledgeService.validateKnowledgeExists(documentDO.getKnowledgeId());
-        VectorStore vectorStore = getVectorStoreById(knowledgeDO);
+        // 🔴 走写入侧解析：知识库钉住的向量模型额度耗尽时，允许迁移到另一个探通的模型。
+        //    查询侧（searchDocument）永远用钉住的那个，理由见 resolveWritableVectorStore
+        EmbeddingTarget target = resolveWritableVectorStore(knowledgeDO, true);
 
         // 2. 文档切片（使用自动检测策略）
         List<Document> documentSegments = splitContentByStrategy(content, documentDO.getSegmentMaxTokens(),
                 AiDocumentSplitStrategyEnum.AUTO, documentDO.getUrl());
 
         // 3.1 存储切片
-        List<AiKnowledgeSegmentDO> segmentDOs = convertList(documentSegments, segment -> {
-            if (StrUtil.isEmpty(segment.getText())) {
-                return null;
-            }
-            return new AiKnowledgeSegmentDO().setKnowledgeId(documentDO.getKnowledgeId()).setDocumentId(documentId)
-                    .setContent(segment.getText()).setContentLength(segment.getText().length())
-                    .setVectorId(AiKnowledgeSegmentDO.VECTOR_ID_EMPTY)
-                    .setTokens(tokenCountEstimator.estimate(segment.getText()))
-                    .setStatus(CommonStatusEnum.ENABLE.getStatus());
-        });
+        // 🔴 空文本的切片必须【连着它的 Document 一起】丢掉，不能只在转 DO 的时候返回 null：
+        //    convertList 会把 null 过滤掉，于是 segmentDOs 比 documentSegments 短，
+        //    而下面按下标配对用的却是 documentSegments 的长度。一旦真切出空片段，两种后果都坏：
+        //    ① 空的在末尾 → segmentDOs.get(i) 抛 IndexOutOfBoundsException，
+        //       而本方法的调用方是 @Async（异常被吞），接口照样返回 200、进度条照样爬到 100%；
+        //    ② 空的在中间 → 整体错位，第 i 段的正文被写进第 j 段的 vector_id，
+        //       于是检索命中的向量与返回给用户的正文【不是同一段】，而且一声不响。
+        //    ②比①坏得多：它不报错，只会让知识库看起来「召回不准」
+        List<Document> validSegments = documentSegments.stream()
+                .filter(segment -> StrUtil.isNotEmpty(segment.getText()))
+                .toList();
+        List<AiKnowledgeSegmentDO> segmentDOs = convertList(validSegments, segment ->
+                new AiKnowledgeSegmentDO().setKnowledgeId(documentDO.getKnowledgeId()).setDocumentId(documentId)
+                        .setContent(segment.getText()).setContentLength(segment.getText().length())
+                        .setVectorId(AiKnowledgeSegmentDO.VECTOR_ID_EMPTY)
+                        .setTokens(tokenCountEstimator.estimate(segment.getText()))
+                        .setStatus(CommonStatusEnum.ENABLE.getStatus()));
         segmentMapper.insertBatch(segmentDOs);
         // 3.2 切片向量化
-        for (int i = 0; i < documentSegments.size(); i++) {
-            Document segment = documentSegments.get(i);
-            AiKnowledgeSegmentDO segmentDO = segmentDOs.get(i);
-            writeVectorStore(vectorStore, segmentDO, segment);
+        try {
+            for (int i = 0; i < validSegments.size(); i++) {
+                writeVectorStore(target.store(), segmentDOs.get(i), validSegments.get(i));
+            }
+        } catch (RuntimeException ex) {
+            // 🔴 真实调用的结果必须回传给选链，否则「第一次撞上额度耗尽」之后什么都没被记住，
+            //    下一篇文档会原样再撞一次（快路径只认记忆，而记忆只由这里喂）
+            embeddingFailoverService.recordFailure(target.model(), ex);
+            throw ex;
         }
+        embeddingFailoverService.recordSuccess(target.model());
     }
 
     @Override
@@ -195,7 +231,9 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
         // 1.1 校验知识库存在
         AiKnowledgeDO knowledge = knowledgeService.validateKnowledgeExists(knowledgeId);
         // 1.2 获取知识库向量实例
-        VectorStore vectorStore = getVectorStoreById(knowledge);
+        //     🔴 reindexAfterMigration 传 false：本方法【就是】那次重嵌，
+        //        再触发一次异步重嵌等于同一个知识库被嵌两遍
+        EmbeddingTarget target = resolveWritableVectorStore(knowledge, false);
 
         // 2.1 查询知识库下的所有启用状态的段落
         List<AiKnowledgeSegmentDO> segments = segmentMapper.selectListByKnowledgeIdAndStatus(
@@ -204,14 +242,20 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
             return;
         }
         // 2.2 遍历所有段落，重新索引
-        for (AiKnowledgeSegmentDO segment : segments) {
-            // 删除旧的向量
-            deleteVectorStore(vectorStore, segment);
-            // 重新创建向量
-            writeVectorStore(vectorStore, segment, new Document(segment.getContent()));
+        try {
+            for (AiKnowledgeSegmentDO segment : segments) {
+                // 删除旧的向量
+                deleteVectorStore(target.store(), segment);
+                // 重新创建向量
+                writeVectorStore(target.store(), segment, new Document(segment.getContent()));
+            }
+        } catch (RuntimeException ex) {
+            embeddingFailoverService.recordFailure(target.model(), ex);
+            throw ex;
         }
-        log.info("[reindexKnowledgeSegmentByKnowledgeId][知识库({}) 重新索引完成，共处理 {} 个段落]",
-                knowledgeId, segments.size());
+        embeddingFailoverService.recordSuccess(target.model());
+        log.info("[reindexKnowledgeSegmentByKnowledgeId][知识库({}) 重新索引完成，共处理 {} 个段落，向量模型({})]",
+                knowledgeId, segments.size(), target.model().getModel());
     }
 
     private void writeVectorStore(VectorStore vectorStore, AiKnowledgeSegmentDO segmentDO, Document segment) {
@@ -351,6 +395,96 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
     private VectorStore getVectorStoreById(Long knowledgeId) {
         AiKnowledgeDO knowledge = knowledgeService.validateKnowledgeExists(knowledgeId);
         return getVectorStoreById(knowledge);
+    }
+
+    /**
+     * <b>写入侧</b>解析向量库：知识库钉住的模型现在探不通，就迁移到另一个探通的
+     *
+     * <h3>🔴 只有写入侧可以迁移，查询侧永远用钉住的那个</h3>
+     * 检索时换一个向量模型，查询向量就落在<b>另一个语义空间</b>里，
+     * 与库里那些向量的相似度算出来是垃圾 —— 而且<b>不报错</b>，只是召回变得莫名其妙。
+     * 所以 {@link #searchDocument} 一律走 {@link #getVectorStoreById}，不走本方法。
+     *
+     * <h3>🔴 迁移是「换模型」的唯一正确形态，没有「悄悄换个模型接着写」这一档</h3>
+     * 换模型之后旧向量<b>整个作废</b>：它们是在另一个空间里算出来的，维度还可能不一样。
+     * 所以迁移必须连带把 {@code vector_id} 清空并重嵌全库，
+     * 而不是只把新段落写进新模型 —— 那样一个知识库里会同时存在两个空间的向量，
+     * 而检索会把它们放在一起排序。
+     *
+     * <h3>为什么只挂在本方法与灌库路径上，不挂到每个写入点</h3>
+     * 单段落的管理员操作（改一段、加一段、启停一段）都是<b>先删旧向量再写新向量</b>，
+     * 删要用旧模型的库、写要用新模型的库。在那里迁移意味着一个方法里同时持有两个
+     * {@code VectorStore}，而漏掉任何一个都会让旧向量变成删不掉的孤儿。
+     * 那几处的失败是<b>看得见</b>的（厂商原文直接抛给管理员），
+     * 出路也现成：点一次「重新索引」就走到本方法来了。
+     * 两害相权，把迁移收在批量路径上比在每个写入点各拆一遍删除/写入更不容易出错。
+     *
+     * @param knowledge             知识库
+     * @param reindexAfterMigration 迁移之后要不要触发全库异步重嵌。
+     *                              {@link #reindexKnowledgeSegmentByKnowledgeId} 自己就是那次重嵌，传 {@code false}
+     * @return 本次写入要用的向量库 + 它背后的模型（调用方要把真实结果回传给选链）
+     */
+    private EmbeddingTarget resolveWritableVectorStore(AiKnowledgeDO knowledge, boolean reindexAfterMigration) {
+        AiModelDO selected = embeddingFailoverService.selectUsableEmbeddingModel(knowledge.getEmbeddingModelId());
+        if (!Objects.equals(selected.getId(), knowledge.getEmbeddingModelId())) {
+            selected = migrateEmbeddingModel(knowledge, selected, reindexAfterMigration);
+        }
+        return new EmbeddingTarget(
+                modelService.getOrCreateVectorStore(selected.getId(), VECTOR_STORE_METADATA_TYPES), selected);
+    }
+
+    /**
+     * 把知识库从旧向量模型迁到新模型，并把它已有的向量全部作废
+     *
+     * @return 迁移之后知识库<b>实际</b>钉着的模型（并发下可能不是 {@code selected}，见方法体）
+     */
+    private AiModelDO migrateEmbeddingModel(AiKnowledgeDO knowledge, AiModelDO selected,
+                                            boolean reindexAfterMigration) {
+        // 🔴 这条 UPDATE 的 WHERE 里带着旧模型编号，是一把【跨进程】的乐观锁：
+        //    一次灌库会为每篇文档起一个 @Async 任务（实测内置语料 125 篇），
+        //    它们会在同一瞬间全部发现「钉住的模型额度没了」。没有这个条件，
+        //    125 个任务会各自迁一次、各自触发一次全库重嵌
+        int updated = knowledgeMapper.updateEmbeddingModelIfMatch(knowledge.getId(),
+                knowledge.getEmbeddingModelId(), selected.getId(), selected.getModel());
+        AiKnowledgeDO latest = knowledgeService.validateKnowledgeExists(knowledge.getId());
+        if (updated == 0) {
+            // 并发下已经有人迁过了。跟随库里的现值：各写各的会让同一个知识库的向量
+            // 落在两个语义空间里，而检索不会报错，只会给出垃圾结果
+            log.warn("[migrateEmbeddingModel][知识库({}) 已被并发任务迁移到模型({})，本次跟随它，不重复迁移]",
+                    knowledge.getId(), latest.getEmbeddingModelId());
+            AiModelDO winner = modelService.getModel(latest.getEmbeddingModelId());
+            if (winner == null) {
+                throw exception(MODEL_NOT_EXISTS);
+            }
+            return winner;
+        }
+
+        // 旧向量整个作废。清空 vector_id 而不是留着等重嵌覆盖：
+        // ① 详情页的「已嵌入」进度是按 vector_id <> '' 统计的，留着旧 id 会在整个重嵌期间
+        //    一直显示 100%，而那份向量其实属于一个已经调不通的模型；
+        // ② 留着旧 id 的话，重嵌里的 deleteVectorStore 会拿它去【新】库删一个不存在的 id
+        int cleared = segmentMapper.clearVectorIdByKnowledgeId(knowledge.getId());
+        log.warn("[migrateEmbeddingModel][知识库({}) 的向量模型({}/{}) 不可用，已迁移到({}/{})；"
+                        + "原有 {} 个段落的向量作废{}]",
+                knowledge.getId(), knowledge.getEmbeddingModelId(), knowledge.getEmbeddingModel(),
+                selected.getId(), selected.getModel(), cleared,
+                reindexAfterMigration ? "，正在异步重新索引" : "，由本次重嵌接着写入");
+        if (reindexAfterMigration) {
+            // 🔴 必须走 self（代理），this. 调用会让 @Async 失效、变成同步重嵌，见字段注释
+            self.reindexByKnowledgeIdAsync(knowledge.getId());
+        }
+        return selected;
+    }
+
+    /**
+     * 一次写入要用的向量库，以及它背后那个<b>真实被调用</b>的模型
+     *
+     * <p>为什么把模型一起带出来：选链的快路径只认失败记忆，而记忆只能由真实调用的结果喂。
+     * 只返回 {@code VectorStore} 的话，调用方手里没有模型可回传 ——
+     * 而 {@code EmbeddingModel} 实例上<b>取不到</b>模型标识（已用 javap 对 spring-ai 1.1.8 核对：
+     * 它没有 {@code getDefaultOptions()}），所以这个信息只能从选链那一步带下来。
+     */
+    private record EmbeddingTarget(VectorStore store, AiModelDO model) {
     }
 
     /**

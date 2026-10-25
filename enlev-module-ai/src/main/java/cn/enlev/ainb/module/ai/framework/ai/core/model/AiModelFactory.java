@@ -101,13 +101,22 @@ public interface AiModelFactory {
      *
      * 如果不存在，则进行创建
      *
-     * @param type           向量存储类型
-     * @param embeddingModel 向量模型
-     * @param metadataFields 元数据字段
+     * <p>🔴 为什么要把模型名单独传进来，而不是从 {@code embeddingModel} 上取：
+     * Spring AI 的 {@code EmbeddingModel} 接口<b>没有</b>暴露模型标识的方法
+     * （只有 {@code call} / {@code embed} / {@code dimensions}，{@code getDefaultOptions()} 也不存在，
+     * 已用 javap 对着 spring-ai-model-1.1.8.jar 核过）。而本地向量库的文件名<b>必须</b>按模型区分 ——
+     * 不同模型的向量在不同的语义空间里，维度还可能不一样，混进一个文件之后检索照样返回结果，
+     * 只是结果是垃圾，且没有任何报错。
+     *
+     * @param type                向量存储类型
+     * @param embeddingModel      向量模型
+     * @param embeddingModelName  向量模型的<b>业务标识</b>（{@code ai_model.model}，如 {@code text-embedding-v4}）
+     * @param metadataFields      元数据字段
      * @return VectorStore 对象
      */
     VectorStore getOrCreateVectorStore(Class<? extends VectorStore> type,
                                        EmbeddingModel embeddingModel,
+                                       String embeddingModelName,
                                        Map<String, Class<?>> metadataFields);
 
 }

@@ -63,4 +63,28 @@ public interface AiKnowledgeSegmentMapper extends BaseMapperX<AiKnowledgeSegment
                 .in(AiKnowledgeSegmentDO::getId, ids));
     }
 
+    /**
+     * 把一个知识库下所有段落的 {@code vector_id} 清空
+     *
+     * <p>🔴 只在<b>换向量模型</b>时调用。换模型意味着已有向量<b>整个作废</b> ——
+     * 它们是在另一个语义空间里算出来的，维度还可能不一样。
+     *
+     * <p>为什么不等重嵌逐条覆盖，而要一次性清空：{@link #selectProcessList} 是按
+     * {@code vector_id <> ''} 统计「已嵌入」的，留着旧 id 的话，
+     * 知识库详情页会在整个重嵌期间一直显示 100% 已嵌入 —— 而那份向量其实属于一个
+     * 已经调不通的模型。清空之后进度条诚实地从 0 开始爬，管理员一眼看得出「正在重嵌」。
+     *
+     * <p>代价是旧模型向量文件里那些向量成了删不掉的孤儿（新库里没有它们的 id）。
+     * 这是刻意接受的：{@code SimpleVectorStore} 是一个 JSON 文件，孤儿只占磁盘、不影响检索
+     * （检索是拿新库返回的 id 去 {@link #selectListByVectorIds} 反查，孤儿永远不会被返回）。
+     *
+     * @param knowledgeId 知识库编号
+     * @return 被清空的段落数
+     */
+    default int clearVectorIdByKnowledgeId(Long knowledgeId) {
+        return update(new LambdaUpdateWrapper<AiKnowledgeSegmentDO>()
+                .set(AiKnowledgeSegmentDO::getVectorId, AiKnowledgeSegmentDO.VECTOR_ID_EMPTY)
+                .eq(AiKnowledgeSegmentDO::getKnowledgeId, knowledgeId));
+    }
+
 }

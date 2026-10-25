@@ -312,7 +312,7 @@ public class AiModelServiceImpl implements AiModelService {
                     AiPlatformEnum.validatePlatform(apiKey.getPlatform()), apiKey.getApiKey(), apiKey.getUrl());
             prompt = buildTestPrompt(model);
         } catch (Exception ex) {
-            return respVO.setErrorMsg(abbreviate(describeError(ex), TEST_ERROR_MAX_LENGTH));
+            return respVO.setErrorMsg(abbreviate(AiUtils.describeError(ex), TEST_ERROR_MAX_LENGTH));
         }
         // A3 之后思考模式由三档决定（显式表态 > 限死必须开 > 按端点），光看 success 分不出哪档起的作用。
         // 这里回显的是 prompt 里那份真正要发出去的 options，不是重新算一遍 —— 见 AiUtils#getTongYiEnableThinking
@@ -332,10 +332,11 @@ public class AiModelServiceImpl implements AiModelService {
      * 这里直接调最后那一层 {@code call}，为的是顺带拿到 {@code EmbeddingResponse} 里的用量与维度 ——
      * 走 {@code embed(String)} 只能拿到一个 {@code float[]}，看不出厂商按多少 token 计的费。
      *
-     * <p>🔴 回显维度不是装饰：{@code SimpleVectorStore} 的向量文件按 <b>Java 类名</b>而不是模型名命名
-     * （见 {@code AiModelFactoryImpl#buildSimpleVectorStore}），所有通义 embedding 模型共用同一个
-     * {@code simple_DashScopeEmbeddingModel.json}。换模型前先看这一格 ——
-     * 两个模型维度不一致，就是「切换会把两个不兼容的向量空间混进同一个文件」的硬证据。
+     * <p>🔴 回显维度不是装饰：向量文件按<b>模型标识</b>命名（{@code simple_text-embedding-v4.json}，
+     * 见 {@code AiModelFactoryImpl#buildSimpleVectorStore}），一个模型一份、互不覆写。
+     * 但知识库钉住的模型一旦要换，旧向量<b>整个作废</b> —— 它们是在另一个语义空间里算出来的，
+     * 维度还可能不一样。换之前先看这一格：两个模型维度不一致，
+     * 就是「必须重嵌、不能直接改 {@code embedding_model_id} 了事」的硬证据。
      */
     private AiModelTestRespVO testEmbeddingModel(AiModelTestRespVO respVO, AiModelDO model, AiApiKeyDO apiKey,
                                                  Integer timeoutSeconds) {
@@ -346,7 +347,7 @@ public class AiModelServiceImpl implements AiModelService {
                     AiPlatformEnum.validatePlatform(apiKey.getPlatform()), apiKey.getApiKey(), apiKey.getUrl(),
                     model.getModel());
         } catch (Exception ex) {
-            return respVO.setErrorMsg(abbreviate(describeError(ex), TEST_ERROR_MAX_LENGTH));
+            return respVO.setErrorMsg(abbreviate(AiUtils.describeError(ex), TEST_ERROR_MAX_LENGTH));
         }
 
         return invokeProbe(respVO, timeoutSeconds,
@@ -402,7 +403,7 @@ public class AiModelServiceImpl implements AiModelService {
             Throwable error = errorRef.get();
             if (error != null) {
                 return respVO.setDurationMs(durationMs)
-                        .setErrorMsg(abbreviate(describeError(error), TEST_ERROR_MAX_LENGTH))
+                        .setErrorMsg(abbreviate(AiUtils.describeError(error), TEST_ERROR_MAX_LENGTH))
                         .setFailureReason(AiModelFailureReason.classify(error).name());
             }
             respVO.setSuccess(true).setDurationMs(durationMs);
@@ -424,7 +425,7 @@ public class AiModelServiceImpl implements AiModelService {
             // 走到这里说明失败发生在「租户重建」这一层而不是模型调用（模型调用的异常已被 errorRef 接住）
             Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
             return respVO.setDurationMs(elapsedMillis(startNanos))
-                    .setErrorMsg(abbreviate(describeError(cause), TEST_ERROR_MAX_LENGTH));
+                    .setErrorMsg(abbreviate(AiUtils.describeError(cause), TEST_ERROR_MAX_LENGTH));
         }
     }
 
@@ -517,29 +518,6 @@ public class AiModelServiceImpl implements AiModelService {
     }
 
     /**
-     * 取厂商原文
-     *
-     * <p>🔴 遍历 cause 链取<b>最深</b>那条非空 message，而不是最外层：外层包装常常只有一句
-     * 「调用失败」，真正带状态码与响应体的是里层（与 {@link AiModelFailureReason#classify}
-     * 遍历 cause 链是同一条理由 —— 厂商 SDK 常把响应体包在两三层异常里）。
-     *
-     * <p>🔴 逐字带回、不加工：红线 §10.2 第 7 条明确禁止替 error 编病因。
-     * 「400 url error」到底该改 url 还是该改模型名，由厂商原文自己说。
-     */
-    private static String describeError(Throwable error) {
-        String message = null;
-        Throwable cursor = error;
-        // 限深而不是 while(true)：cause 自引用在真实代码里出现过，那样会转出栈溢出
-        for (int depth = 0; cursor != null && depth < 10; depth++) {
-            if (StrUtil.isNotBlank(cursor.getMessage())) {
-                message = cursor.getMessage();
-            }
-            cursor = cursor.getCause() == cursor ? null : cursor.getCause();
-        }
-        return message != null ? message : error.toString();
-    }
-
-    /**
      * 截断，并把「截断过」这件事说出来 —— 静默截断会让管理员以为看到了全部原文
      */
     private static String abbreviate(String text, int maxLength) {
@@ -593,10 +571,13 @@ public class AiModelServiceImpl implements AiModelService {
                 platform, apiKey.getApiKey(), apiKey.getUrl(), model.getModel());
 
         // 创建或获取 VectorStore 对象
-         return modelFactory.getOrCreateVectorStore(SimpleVectorStore.class, embeddingModel, metadataFields);
-//         return modelFactory.getOrCreateVectorStore(QdrantVectorStore.class, embeddingModel, metadataFields);
-//         return modelFactory.getOrCreateVectorStore(RedisVectorStore.class, embeddingModel, metadataFields);
-//         return modelFactory.getOrCreateVectorStore(MilvusVectorStore.class, embeddingModel, metadataFields);
+        // 🔴 model.getModel() 必须传下去：本地向量库的文件名按模型区分，
+        //    不区分的话所有同平台模型共用一个文件、各自的 Timer 每分钟互相覆写
+        return modelFactory.getOrCreateVectorStore(SimpleVectorStore.class, embeddingModel,
+                model.getModel(), metadataFields);
+//         return modelFactory.getOrCreateVectorStore(QdrantVectorStore.class, embeddingModel, model.getModel(), metadataFields);
+//         return modelFactory.getOrCreateVectorStore(RedisVectorStore.class, embeddingModel, model.getModel(), metadataFields);
+//         return modelFactory.getOrCreateVectorStore(MilvusVectorStore.class, embeddingModel, model.getModel(), metadataFields);
     }
 
 }

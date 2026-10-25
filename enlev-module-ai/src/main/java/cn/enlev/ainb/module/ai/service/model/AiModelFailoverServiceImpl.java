@@ -54,7 +54,7 @@ import static cn.enlev.ainb.module.ai.enums.ErrorCodeConstants.MODEL_QUOTA_EXHAU
  *
  * <p>🔴 三段冷却记忆都<b>自带配置指纹</b>（{@code update_time}），指纹不匹配即作废：
  * 管理员改好配置、或把模型禁用再启用之后，冷却<b>立刻</b>解除，不必干等 30 分钟。
- * 详见 {@link #configFingerprintAt}。
+ * 详见 {@link AiModelFailureMemory}。
  *
  * <p>失败的可查性刻意<b>不靠新增列</b>：{@code MODEL_QUOTA_EXHAUSTED} 的消息里带着
  * 「模型编号/厂商标识 + 厂商原文」，而 agent 侧三条主链路（INTENT / PLAN_DSL / CHAT）
@@ -71,39 +71,17 @@ import static cn.enlev.ainb.module.ai.enums.ErrorCodeConstants.MODEL_QUOTA_EXHAU
 public class AiModelFailoverServiceImpl implements AiModelFailoverService {
 
     /**
-     * 瞬时失败的冷却期（毫秒）
+     * 失败冷却记忆
      *
-     * 没有冷却时，每个请求都会先撞一遍已知坏模型——同步路径意味着一次完整的 HTTP 超时
-     * （可能 10~60 秒）才轮到好模型，延迟不可接受。冷却是纯内存态：多实例部署下各自记忆，
-     * 坏模型恢复后每个实例最多浪费一次探测，无需落库或引入 Redis。
+     * <p>🔴 与向量侧（{@code AiEmbeddingFailoverServiceImpl}）<b>共用同一份</b>，通过
+     * {@link #getFailureMemory()} 暴露。搬进独立类而不是各留一份的理由见 {@link AiModelFailureMemory}。
+     *
+     * <p>刻意<b>直接 new</b> 而不是做成 Spring Bean：本类的单元测试用 {@code @InjectMocks} 装配，
+     * 新增一个需要注入的协作者就得同步改测试的 {@code @Spy}/{@code @Mock} 声明，
+     * 而漏改的表现是 21 个用例集体 NPE —— 与这次重构想验证的行为毫无关系。
+     * 它没有任何依赖、也不需要被替换，一个纯内存对象没有做 Bean 的理由。
      */
-    private static final long COOLDOWN_MILLIS = 60_000L;
-
-    /**
-     * 额度耗尽的冷却期（毫秒）—— 刻意远长于 {@link #COOLDOWN_MILLIS}
-     *
-     * <p>额度不会在 60 秒内回来。用短冷却的话，每个新任务都要先白撞一次 403 才落到下一个候选；
-     * 用长冷却，「换下一个模型」就真的发生在任务边界上，而不是每次调用的开头。
-     *
-     * <p>🔴 它<b>不是</b>「等额度回来」的机制 —— 裁定 R-01 已经把那条路关掉了
-     * （「额度没了就算失败，然后换下一个模型继续做」）。这里只是不再反复去撞一堵已知的墙。
-     * 30 分钟也是内存态的自愈上限：万一分类误判，最长 30 分钟后该模型自己回到候选链。
-     */
-    private static final long QUOTA_COOLDOWN_MILLIS = 30 * 60 * 1000L;
-
-    /**
-     * 配置类失败的冷却期（毫秒）—— 与额度同档，刻意远长于 {@link #COOLDOWN_MILLIS}
-     *
-     * <p>{@code url error} / {@code Model not exist} / {@code enable_thinking restricted to True}
-     * 是<b>确定性</b>失败：同一份配置重试必然同样失败。2026-10-10 19:20 那一轮实测，
-     * 前 10 个候选接连失败烧掉 23 秒才靠 sort=1 的兜底模型跑通；60 秒冷却一过期，
-     * 19:24:11 又把<b>同一场风暴原样重演</b>了一遍。
-     *
-     * <p>🔴 长冷却带来一个新陷阱，靠<b>配置指纹</b>堵掉（见 {@link #configFingerprintAt}）：
-     * 管理员改好 url、或把模型禁用再启用之后，这段冷却必须<b>立刻</b>作废。
-     * 否则「测试按钮一点就通、生产链却还锁着它最长 30 分钟」—— 那比没有测试按钮更让人抓狂。
-     */
-    private static final long CONFIG_COOLDOWN_MILLIS = 30 * 60 * 1000L;
+    private final AiModelFailureMemory failureMemory = new AiModelFailureMemory();
 
     /**
      * 任务级粘滞的存活期（毫秒）
@@ -124,51 +102,9 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
     private static final int TASK_PIN_PURGE_THRESHOLD = 4096;
 
     /**
-     * modelId -> 最近一次<b>瞬时</b>调用失败的记录（时间戳 + 当时的配置指纹）
-     *
-     * <p>容量天然受模型总数限制，无需淘汰策略
-     */
-    private final Map<Long, Failure> failureAt = new ConcurrentHashMap<>();
-
-    /**
-     * modelId -> 最近一次<b>额度耗尽</b>的记录。同样受模型总数限制
-     */
-    private final Map<Long, Failure> quotaExhaustedAt = new ConcurrentHashMap<>();
-
-    /**
-     * modelId -> 最近一次<b>配置类失败</b>的记录（{@link AiModelFailureReason#CONFIG}）
-     */
-    private final Map<Long, Failure> configBrokenAt = new ConcurrentHashMap<>();
-
-    /**
-     * modelId -> 建链时读到的<b>配置指纹</b>（{@code model.update_time|apiKey.update_time}）
-     *
-     * <h3>🔴 为什么要有它</h3>
-     * 三段冷却都是内存态，而配置是<b>会被管理员改的</b>。没有指纹时，「改好了 url」
-     * 与「刚失败过」在冷却记忆里长得一模一样，于是生产链会把一个已经修好的模型
-     * 继续锁在候选链外最长 30 分钟。指纹让冷却记忆<b>自带它说的是哪一份配置</b>：
-     * 指纹不匹配 ⇒ 那次失败针对的是另一份配置 ⇒ 记忆作废。
-     *
-     * <h3>🔴 为什么不用「加一个 public clearFailure(modelId) 让 Service 去调」</h3>
-     * 那需要在 {@code AiModelServiceImpl} / {@code AiApiKeyServiceImpl} 里注入
-     * {@code AiModelFailoverService}，而本类已经注入 {@code AiApiKeyService}
-     * ⟹ Spring Boot 2.6+ 默认<b>禁止循环引用</b>，启动直接失败。
-     * 指纹方案零新增公开 API、零事件、零循环。
-     *
-     * <h3>🔴 刷新必须在冷却过滤<b>之前</b></h3>
-     * 若放在第 5 步（只为进入候选的模型刷新），一个正处于冷却中的模型会被第 4 步过滤掉、
-     * 永远走不到第 5 步 ⟹ 指纹永远是旧的 ⟹ 永远匹配 ⟹ 改好配置也解不了锁。
-     * 见 {@code buildCandidateChain} 第 2.5 步。
-     *
-     * <p>与 {@link #failureAt} 一样是内存态、按 JVM：多实例部署下各自记忆，
-     * 跨实例最多浪费一次探测，不会更坏。
-     */
-    private final Map<Long, String> configFingerprintAt = new ConcurrentHashMap<>();
-
-    /**
      * taskKey -> 该任务钉住的模型
      *
-     * <p>🔴 与 {@link #failureAt} 一样是<b>内存态、按 JVM</b>：多实例部署下各自记忆。
+     * <p>🔴 与失败冷却记忆一样是<b>内存态、按 JVM</b>：多实例部署下各自记忆。
      * 这里可以接受，因为粘滞的作用是「同一轮里别漂」，而一轮 e2e / 一次执行 / 一次规划
      * 都落在同一个实例上；跨实例漂了也只是回到「无粘滞」的旧行为，不会更坏。
      */
@@ -206,14 +142,14 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
                 .collect(Collectors.toMap(AiApiKeyDO::getId, key -> key, (a, b) -> a));
         models.removeIf(model -> !isKeyEnabled(keyMap.get(model.getKeyId())));
 
-        // 2.5 刷新配置指纹：必须在第 4 步的冷却过滤【之前】，理由见 configFingerprintAt 的注释
+        // 2.5 刷新配置指纹：必须在第 4 步的冷却过滤【之前】，理由见 AiModelFailureMemory#registerFingerprint
         //     （放在第 5 步会让冷却中的模型永远刷不到新指纹 ⟹ 改好配置也解不了锁）。
         //     🔴 纯内存操作：model 与 apiKey 都已在手，一次 DB 都不多打。
         //     ⚠️ 已删除的模型会在这里留下死键，但它们再也进不了任何候选链、因此完全惰性；
         //        刻意【不】按「本次链里的模型」去清理 —— models 是按 type 过滤过的，
         //        那样会把别的类型（如 EMBEDDING）的冷却记忆一起抹掉。
         for (AiModelDO model : models) {
-            configFingerprintAt.put(model.getId(), configFingerprint(model, keyMap.get(model.getKeyId())));
+            failureMemory.registerFingerprint(model, keyMap.get(model.getKeyId()));
         }
 
         // 3. 显式指定的模型置顶；不可用则丢弃并静默降级到默认链。
@@ -240,8 +176,7 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
         //    在这里就返回空链的话，调用方只能报「没有可用的聊天模型，请去启用一个」，
         //    那是把「额度没了」误报成「环境没配好」，管理员会照着错的方向排查
         List<AiModelDO> notCooling = models.stream()
-                .filter(model -> !isCoolingDown(model.getId()) && !isQuotaExhausted(model.getId())
-                        && !isConfigBroken(model.getId()))
+                .filter(model -> failureMemory.isBelievedUsable(model.getId()))
                 .toList();
         if (!notCooling.isEmpty()) {
             models = new ArrayList<>(notCooling);
@@ -364,7 +299,7 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
                     recordConfigBroken(model.getId());
                     last = ex;
                     log.warn("[callWithFallback][模型({}/{}) 配置类失败，切换下一候选并记 {} 分钟冷却：{}]",
-                            model.getId(), model.getName(), CONFIG_COOLDOWN_MILLIS / 60_000L, ex.getMessage());
+                            model.getId(), model.getName(), AiModelFailureMemory.CONFIG_COOLDOWN_MILLIS / 60_000L, ex.getMessage());
                     continue;
                 }
                 // 瞬时失败：各厂商异常包装不一致，认不出来的一律按瞬时处理（fail-open 到切换），
@@ -414,7 +349,7 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
                                     log.warn("[streamWithFallback][模型({}/{}) 首包前配置类失败，"
                                                     + "切换下一候选并记 {} 分钟冷却：{}]",
                                             model.getId(), model.getName(),
-                                            CONFIG_COOLDOWN_MILLIS / 60_000L, ex.getMessage());
+                                            AiModelFailureMemory.CONFIG_COOLDOWN_MILLIS / 60_000L, ex.getMessage());
                                     return Flux.empty();
                                 }
                                 recordFailure(model.getId());
@@ -454,12 +389,12 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
             return List.of();
         }
         // 🔴 刷新配置指纹：让下面这段额度冷却在管理员改完配置（或把模型禁用再启用）后【立刻】作废，
-        //    而不是干等 30 分钟。理由见 configFingerprintAt 的注释。
-        //    刻意【不】在这里加 isConfigBroken 门禁 —— 钉住的链只有一个模型，不存在风暴；
+        //    而不是干等 30 分钟。理由见 AiModelFailureMemory#registerFingerprint。
+        //    刻意【不】在这里加「配置类冷却」门禁 —— 钉住的链只有一个模型，不存在风暴；
         //    而返回空链会把厂商原文（url error / Model not exist）压成一句「钉住的模型不可用」，
         //    与本类既有纪律「宁可把病因抛出去，也不让调用方去猜」相悖
-        configFingerprintAt.put(model.getId(), configFingerprint(model, apiKey));
-        if (isQuotaExhausted(pinnedModelId)) {
+        failureMemory.registerFingerprint(model, apiKey);
+        if (failureMemory.isQuotaExhausted(pinnedModelId)) {
             log.warn("[buildPinnedChain][任务({}) 钉住的模型({}/{}) 额度耗尽，按口径不切换]",
                     taskKey, model.getId(), model.getName());
             return List.of();
@@ -530,83 +465,31 @@ public class AiModelFailoverServiceImpl implements AiModelFailoverService {
         return model.getId() + "/" + model.getModel();
     }
 
+    /**
+     * 下面四个 record* 是 {@link AiModelFailureMemory} 的一层薄封装，为的是让调用点
+     * 继续写「记一次额度耗尽」而不是「记一次失败，分型是 QUOTA」——
+     * 前者在 {@code callWithFallback} / {@code streamWithFallback} 那种一屏三个分支的地方读起来不容易错。
+     * 逻辑本身一行都不在这里，全部在 {@link AiModelFailureMemory}，向量侧共用同一份。
+     */
     private void recordFailure(Long modelId) {
-        failureAt.put(modelId, new Failure(System.currentTimeMillis(), configFingerprintAt.get(modelId)));
+        failureMemory.recordFailure(modelId, AiModelFailureReason.TRANSIENT);
     }
 
     private void recordQuotaExhausted(Long modelId) {
-        quotaExhaustedAt.put(modelId, new Failure(System.currentTimeMillis(), configFingerprintAt.get(modelId)));
+        failureMemory.recordFailure(modelId, AiModelFailureReason.QUOTA);
     }
 
     private void recordConfigBroken(Long modelId) {
-        configBrokenAt.put(modelId, new Failure(System.currentTimeMillis(), configFingerprintAt.get(modelId)));
+        failureMemory.recordFailure(modelId, AiModelFailureReason.CONFIG);
     }
 
     private void recordSuccess(Long modelId) {
-        failureAt.remove(modelId);
-        // 成功了就说明额度又有了（管理员充值 / 关掉了「仅用免费额度」），
-        // 不该继续被长冷却拦在候选链外
-        quotaExhaustedAt.remove(modelId);
-        // 同理：能调通就说明这份配置是对的，配置类冷却必须一并清掉
-        configBrokenAt.remove(modelId);
+        failureMemory.recordSuccess(modelId);
     }
 
-    private boolean isCoolingDown(Long modelId) {
-        return isMemoryActive(failureAt.get(modelId), modelId, COOLDOWN_MILLIS);
-    }
-
-    private boolean isQuotaExhausted(Long modelId) {
-        return isMemoryActive(quotaExhaustedAt.get(modelId), modelId, QUOTA_COOLDOWN_MILLIS);
-    }
-
-    private boolean isConfigBroken(Long modelId) {
-        return isMemoryActive(configBrokenAt.get(modelId), modelId, CONFIG_COOLDOWN_MILLIS);
-    }
-
-    /**
-     * 一条失败记忆是否仍然生效：既要<b>没过期</b>，也要<b>说的还是当前这份配置</b>
-     *
-     * <p>🔴 指纹不匹配 ⇒ 记忆作废。那次失败针对的是另一份配置（改过 url、换过密钥、
-     * 或只是被禁用又启用 —— {@code updateById} 一律刷新 {@code update_time}），
-     * 拿它继续拦人就是把一个可能已经修好的模型锁在候选链外最长 30 分钟。
-     *
-     * <p>🔴 记录时指纹为 null（{@code configFingerprintAt} 里还没有这个模型）⇒ <b>跳过指纹判定</b>，
-     * 只按时间算。这是刻意的保守方向：认不出配置时宁可让冷却继续生效，
-     * 也不能把一段本该生效的冷却凭空抹掉 —— 那等于把防线 fail-open 回「每个请求都重演一遍风暴」。
-     * 生产路径上不会出现这种情况（候选一定来自建链，而建链第 2.5 步已登记指纹）；
-     * 它兜住的是「拿着手搓的 candidate 直接调 callWithFallback」这类路径。
-     *
-     * <p>当前指纹为 null（历史行取不到 {@code update_time}）时靠 {@link Objects#equals} 比较，
-     * null == null 仍然算匹配 —— 同样保守。
-     */
-    private boolean isMemoryActive(Failure failure, Long modelId, long cooldownMillis) {
-        if (failure == null || System.currentTimeMillis() - failure.at() >= cooldownMillis) {
-            return false;
-        }
-        return failure.fingerprint() == null
-                || Objects.equals(failure.fingerprint(), configFingerprintAt.get(modelId));
-    }
-
-    /**
-     * 配置指纹 = {@code model.update_time|apiKey.update_time}
-     *
-     * <p>用 {@code update_time} 而不是内容哈希：MyBatis-Plus 的 {@code FieldFill.INSERT_UPDATE}
-     * 保证任何一次 {@code updateById} 都会刷新它，<b>包括只写 status 一个字段的</b>
-     * {@code updateModelStatus} / {@code updateApiKeyStatus} ⟹ 「点一下启用」
-     * 天然等于「清掉这个模型的失败记忆，立刻重新纳入候选」。
-     * 这正是列表页那两个按钮与本机制的接合点。
-     *
-     * <p>⚠️ 秒级精度：同一秒内「失败 → 改配置」两步会让指纹看起来没变，
-     * 后果只是这一个模型多冷却到上限，不影响正确性，不值得为它引入版本号列。
-     */
-    private static String configFingerprint(AiModelDO model, AiApiKeyDO apiKey) {
-        return model.getUpdateTime() + "|" + (apiKey == null ? null : apiKey.getUpdateTime());
-    }
-
-    /**
-     * 一条失败记忆：发生时刻 + 当时的配置指纹
-     */
-    private record Failure(long at, String fingerprint) {
+    @Override
+    public AiModelFailureMemory getFailureMemory() {
+        return failureMemory;
     }
 
     /**

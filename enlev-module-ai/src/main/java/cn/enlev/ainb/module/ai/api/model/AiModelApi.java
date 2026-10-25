@@ -63,6 +63,26 @@ public interface AiModelApi {
     List<AiModelSimpleRespDTO> getEnabledModelList(Integer type);
 
     /**
+     * 选一个<b>现在真能用</b>的向量模型编号
+     *
+     * <p>🔴 与 {@link #getEnabledModelList} 的区别不是「多一步过滤」，而是<b>会真发一次厂商请求</b>：
+     * 「启用中」只说明管理员勾了开关，不说明这个模型打得通。实测（2026-10-25，本机 local）
+     * {@code type=5} 且启用的有 9 个，真能走本仓向量代码路径的只有 3 个，其中 1 个额度已尽 ——
+     * 剩下 6 个是<b>被登记成向量类型的重排序模型与多模态向量模型</b>，厂商一律回
+     * {@code 400 InvalidParameter「url error, please check url」}。
+     * 所以「取列表第一个」是抽签，而抽中的多半是坏的。
+     *
+     * <p>调用方拿到编号之后仍要把真实调用的结果回传（{@code AiEmbeddingFailoverService}），
+     * 否则下一次还是从头再抽一遍。
+     *
+     * @param preferredModelId 首选编号，通常是知识库已经钉住的那个；可为 null（= 直接逐个探测）
+     * @return 探通的模型编号
+     * @throws cn.enlev.ainb.framework.common.exception.ServiceException
+     *         {@code EMBEDDING_MODEL_ALL_UNAVAILABLE}：一个都探不通，消息里逐个列出试过哪些、各自的厂商原文
+     */
+    Long selectUsableEmbeddingModelId(Long preferredModelId);
+
+    /**
      * 模型简要信息
      */
     @Data

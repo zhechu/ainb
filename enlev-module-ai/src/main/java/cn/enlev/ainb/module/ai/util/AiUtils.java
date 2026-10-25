@@ -106,6 +106,36 @@ public class AiUtils {
     }
 
     /**
+     * 把一次调用失败说成人话：沿 cause 链取<b>最里层</b>那句非空消息
+     *
+     * <h3>为什么必须挖到最里层</h3>
+     * 厂商 SDK 常把真正的响应体包在两三层异常里（{@code RuntimeException → WebClientResponseException → …}），
+     * 最外层往往只有一句「调用失败」。把外层那句回显给管理员，等于让他照着「失败了」去排查 ——
+     * 而他要的是 {@code 400 - url error, please check url！} 或 {@code 403 - Free quota exhausted}
+     * 这种能直接指出病因的原文。与本模块「不替 error 编病因」那条纪律是同一件事。
+     *
+     * <h3>为什么放在这里而不是各自的 Service 里</h3>
+     * 「怎么把异常说清楚」只能有<b>一个</b>定义：模型测试按钮与向量模型选链都要用，
+     * 两处各写一遍 cause 链遍历的话，迟早一处限深一处不限深 ——
+     * 而 {@code ex.initCause(ex)} 这种自引用在真实代码里出现过，不限深的那份会转出栈溢出。
+     *
+     * @param error 异常，不可为 null
+     * @return 最里层的非空消息；全链都没有消息时回落 {@code error.toString()}
+     */
+    public static String describeError(Throwable error) {
+        String message = null;
+        Throwable cursor = error;
+        // 限深而不是 while(true)：cause 自引用在真实代码里出现过，那样会转出栈溢出
+        for (int depth = 0; cursor != null && depth < 10; depth++) {
+            if (StrUtil.isNotBlank(cursor.getMessage())) {
+                message = cursor.getMessage();
+            }
+            cursor = cursor.getCause() == cursor ? null : cursor.getCause();
+        }
+        return message != null ? message : error.toString();
+    }
+
+    /**
      * 通义千问要走「多模态」端点的模型，即 multiModel = true
      *
      * 不在本集合里的模型走「文本」端点。两个端点 URL 不同，选错<b>不会</b>报「模型不支持」，

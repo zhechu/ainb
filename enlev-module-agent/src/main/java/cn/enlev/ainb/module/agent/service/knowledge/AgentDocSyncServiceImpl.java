@@ -1,5 +1,6 @@
 package cn.enlev.ainb.module.agent.service.knowledge;
 
+import cn.enlev.ainb.framework.common.exception.ServiceException;
 import cn.enlev.ainb.module.agent.framework.agent.config.AgentDocProperties;
 import cn.enlev.ainb.module.ai.api.model.AiModelApi;
 import cn.enlev.ainb.module.ai.api.rag.AiRagApi;
@@ -92,9 +93,6 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
 
     /** 每灌多少篇打一行进度。108 篇不打日志的话，卡在哪一篇只能靠猜 */
     private static final int PROGRESS_LOG_STEP = 10;
-
-    /** {@link AiModelApi#getEnabledModelList} 的向量模型类型 */
-    private static final int MODEL_TYPE_EMBEDDING = 5;
 
     /** 召回自检的问句。都是手册里真写了答案的问题，命中不了就说明灌库或向量有问题 */
     private static final List<String> VERIFY_QUERIES = List.of(
@@ -265,19 +263,27 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
                     plan.getSkippedDirectoryCount(), plan.getRemovedCount()));
         }
 
-        // 1. 选向量模型：取第一个可用的 type=5。
-        //    没有就直接失败并说清楚 —— 灌库没有 embedding 是做不了的，
+        // 1. 选向量模型：逐个真探一遍，取第一个探通的。
+        //    🔴 不再是「取启用列表的第一个」—— 那只代表管理员勾了开关，不代表打得通。
+        //    实测（2026-10-25）type=5 且启用的有 9 个，真能走本仓向量代码路径的只有 3 个
+        //    （其中 1 个额度已尽），剩下 6 个是被登记成向量类型的【重排序模型】与【多模态向量模型】，
+        //    厂商一律回 400 InvalidParameter「url error, please check url」。
+        //    所以 get(0) 是抽签，而抽中的多半是坏的；知识库一旦钉上坏模型，
+        //    第一篇文档索引时就会触发一次「迁移 + 全库重嵌」，白跑一轮。
+        //    一个都探不通就直接失败并说清楚 —— 灌库没有 embedding 是做不了的，
         //    不要静默跳过留下一个「空知识库」让人以为灌成功了
-        List<AiModelApi.AiModelSimpleRespDTO> embeddingModels =
-                modelApi.getEnabledModelList(MODEL_TYPE_EMBEDDING);
-        if (embeddingModels.isEmpty()) {
-            failures.add("没有可用的向量模型（type=5）。请在「AI 模型」里启用一个 embedding 模型，"
-                    + "并确认它关联的密钥也是启用状态");
+        Long embeddingModelId;
+        try {
+            embeddingModelId = modelApi.selectUsableEmbeddingModelId(null);
+        } catch (ServiceException ex) {
+            // 逐字带回，不另编一句「请去启用一个」：本码的消息里已经逐个列出了
+            // 试过哪些模型、各自的厂商原文，以及「启用 N 个 / 其中密钥可用 M 个」。
+            // 换成自己那句等于把「额度没了」「模型类型登记错了」「密钥被禁用」压成同一种病
+            failures.add("没有可用的向量模型：" + ex.getMessage());
             result.setDurationMs(System.currentTimeMillis() - begin);
             recordStatus(result, failures, begin, null);
             return result;
         }
-        Long embeddingModelId = embeddingModels.get(0).getId();
 
         // 2. 知识库按名称幂等
         Long knowledgeId = ragApi.getOrCreateKnowledge(

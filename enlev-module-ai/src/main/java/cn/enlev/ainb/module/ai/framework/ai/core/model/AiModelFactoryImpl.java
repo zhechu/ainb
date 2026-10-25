@@ -50,6 +50,7 @@ import io.netty.channel.ChannelOption;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.azure.openai.AzureOpenAiChatModel;
 import org.springframework.ai.azure.openai.AzureOpenAiEmbeddingModel;
 import org.springframework.ai.chat.model.ChatModel;
@@ -127,6 +128,7 @@ import static cn.enlev.ainb.framework.common.util.collection.CollectionUtils.con
  *
  * @author 芋道源码
  */
+@Slf4j
 public class AiModelFactoryImpl implements AiModelFactory {
 
     /**
@@ -359,11 +361,12 @@ public class AiModelFactoryImpl implements AiModelFactory {
     @Override
     public VectorStore getOrCreateVectorStore(Class<? extends VectorStore> type,
                                               EmbeddingModel embeddingModel,
+                                              String embeddingModelName,
                                               Map<String, Class<?>> metadataFields) {
-        String cacheKey = buildClientCacheKey(VectorStore.class, embeddingModel, type);
+        String cacheKey = buildClientCacheKey(VectorStore.class, embeddingModel, embeddingModelName, type);
         return getOrCreateClient(cacheKey, (Func0<VectorStore>) () -> {
             if (type == SimpleVectorStore.class) {
-                return buildSimpleVectorStore(embeddingModel);
+                return buildSimpleVectorStore(embeddingModel, embeddingModelName);
             }
             if (type == QdrantVectorStore.class) {
                 return buildQdrantVectorStore(embeddingModel);
@@ -766,18 +769,49 @@ public class AiModelFactoryImpl implements AiModelFactory {
 
     /**
      * 注意：仅适合本地测试使用，生产建议还是使用 Qdrant、Milvus 等
+     *
+     * <h3>🔴 文件名按【模型】区分，不按 Java 类名</h3>
+     * 原先这里用的是 {@code embeddingModel.getClass().getSimpleName()}，于是所有通义向量模型
+     * 共用一个 {@code simple_DashScopeEmbeddingModel.json}。而 {@link #getOrCreateVectorStore} 的
+     * 缓存键里带着 EmbeddingModel 实例，两个模型必然拿到两个 VectorStore 实例 ——
+     * 两个实例各持一个每分钟落盘的 Timer，互相覆写同一个文件：A 刚写进去的向量被 B 的快照抹掉，
+     * 段落表里 vector_id 还在、文件里已经没有了，检索静默返回空、且没有任何报错。
+     * 「额度耗尽自动换下一个向量模型」在这之上根本无从谈起，所以先修这里。
+     *
+     * <h3>旧文件怎么办</h3>
+     * 按类名命名的那个文件如果还在，是升级前留下的。它里面的向量属于哪个模型已不可考
+     * （这正是原 bug 的症状），但<b>直接丢掉它一定是回归</b>：段落表的 vector_id 还指着它，
+     * 一升级就从「能召回」变成「召回全空」。所以让第一个来要的模型把它认领过去，其余模型从空文件开始。
+     * 🔴 用 rename 而不是 copy：copy 会让两个模型各持一份同样的混合向量、然后分头写下去，
+     * 分歧只会越来越大；rename 保证认领最多发生一次，且认领会打一条 warn 说清是谁认的。
      */
     @SneakyThrows
     @SuppressWarnings("ResultOfMethodCallIgnored")
-    private SimpleVectorStore buildSimpleVectorStore(EmbeddingModel embeddingModel) {
+    private SimpleVectorStore buildSimpleVectorStore(EmbeddingModel embeddingModel, String embeddingModelName) {
         SimpleVectorStore vectorStore = SimpleVectorStore.builder(embeddingModel).build();
         // 启动加载
-        File file = new File(StrUtil.format("{}/vector_store/simple_{}.json",
-                FileUtil.getUserHomePath(), embeddingModel.getClass().getSimpleName()));
+        String dir = StrUtil.format("{}/vector_store", FileUtil.getUserHomePath());
+        File file = new File(StrUtil.format("{}/simple_{}.json", dir,
+                sanitizeForFileName(embeddingModelName, embeddingModel)));
         if (!file.exists()) {
             FileUtil.mkParentDirs(file);
-            file.createNewFile();
-        } else if (file.length() > 0) {
+            File legacy = new File(StrUtil.format("{}/simple_{}.json", dir,
+                    embeddingModel.getClass().getSimpleName()));
+            if (legacy.exists() && legacy.length() > 0) {
+                // hutool 的 rename 返回的是改名后的 File 而不是成功与否，所以判据只能是「目标在不在」。
+                // 两个模型并发认领时只有一个能成：另一个的源文件已经没了，rename 之后目标依然不存在
+                FileUtil.rename(legacy, file.getName(), false);
+            }
+            if (file.exists()) {
+                log.warn("[buildSimpleVectorStore][旧向量文件({}) 已认领给模型({})，改名为({})。"
+                                + "旧命名不区分模型，里面的向量可能来自多个模型；若召回结果异常，"
+                                + "删掉该文件并对知识库重新索引即可]",
+                        legacy.getAbsolutePath(), embeddingModelName, file.getName());
+            } else {
+                file.createNewFile();
+            }
+        }
+        if (file.length() > 0) {
             vectorStore.load(file);
         }
         // 定时持久化，每分钟一次
@@ -793,6 +827,27 @@ public class AiModelFactoryImpl implements AiModelFactory {
         // 关闭时，进行持久化
         RuntimeUtil.addShutdownHook(() -> vectorStore.save(file));
         return vectorStore;
+    }
+
+    /**
+     * 把向量模型的标识收敛成可以当文件名的形式
+     *
+     * <p>现实中的模型标识只有字母、数字、{@code -} 与 {@code .}（如 {@code qwen3.7-text-embedding-flash}），
+     * 一个都不用转义；这里替换掉的是 Windows 保留字符与空白，防的是「有人把一整条 URL 填进了模型名」
+     * 那种情况 —— 那时 {@code :} 与 {@code /} 会让 {@code new File} 指向完全不相干的路径。
+     *
+     * <p>{@code .} 必须原样保留（模型名里就有），所以不做「去掉所有点」这类粗暴处理。
+     * 路径穿越不成立：{@code /} 与 {@code \} 已被替换掉，没有分隔符，{@code ..} 只是文件名的一部分。
+     *
+     * @param name           模型标识，可能为空
+     * @param embeddingModel 模型标识为空时的兜底来源
+     * @return 文件名安全的标识
+     */
+    private static String sanitizeForFileName(String name, EmbeddingModel embeddingModel) {
+        if (StrUtil.isBlank(name)) {
+            return embeddingModel.getClass().getSimpleName();
+        }
+        return name.replaceAll("[\\\\/:*?\"<>|\\s]", "_");
     }
 
     /**

@@ -11,6 +11,7 @@ import cn.enlev.ainb.module.ai.enums.model.AiModelTypeEnum;
 import cn.enlev.ainb.module.ai.enums.model.AiPlatformEnum;
 import cn.enlev.ainb.module.ai.framework.ai.config.EnlevAiProperties;
 import cn.enlev.ainb.module.ai.service.model.AiApiKeyService;
+import cn.enlev.ainb.module.ai.service.model.AiEmbeddingFailoverService;
 import cn.enlev.ainb.module.ai.service.model.AiModelFailoverService;
 import cn.enlev.ainb.module.ai.service.model.AiModelService;
 import cn.enlev.ainb.module.ai.service.model.bo.AiModelCandidate;
@@ -66,6 +67,9 @@ public class AiModelApiImpl implements AiModelApi {
     @Resource
     @Lazy
     private AiModelFailoverService failoverService;
+    @Resource
+    @Lazy
+    private AiEmbeddingFailoverService embeddingFailoverService;
 
     /** 单候选流式超时（连接挂起也能触发切换），复用 B18 的兜底配置 */
     @Resource
@@ -158,6 +162,11 @@ public class AiModelApiImpl implements AiModelApi {
                     dto.setType(m.getType());
                     return dto;
                 }).toList();
+    }
+
+    @Override
+    public Long selectUsableEmbeddingModelId(Long preferredModelId) {
+        return embeddingFailoverService.selectUsableEmbeddingModel(preferredModelId).getId();
     }
 
     /**

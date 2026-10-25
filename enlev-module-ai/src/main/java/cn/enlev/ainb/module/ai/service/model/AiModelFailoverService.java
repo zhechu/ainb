@@ -152,4 +152,21 @@ public interface AiModelFailoverService {
     <T> Flux<AiModelInvocationBO<T>> streamWithFallback(List<AiModelCandidate> candidates,
                                                         Function<AiModelCandidate, Flux<T>> streamFactory);
 
+    /**
+     * 失败冷却记忆
+     *
+     * <p>暴露出来是给<b>向量侧</b>（{@code AiEmbeddingFailoverService}）共用的：
+     * 向量模型不走候选链（{@link AiModelCandidate} 持有的是 {@code ChatModel}，
+     * 建链时还会急切预构建对话客户端，喂不进向量模型），所以它没法通过本接口的其它方法
+     * 把「这个向量模型额度没了」记下来。记忆本身是按 {@code modelId} 存的，
+     * 而一个 {@code ai_model} 行只有一种 {@code type}，两侧共用不会串。
+     *
+     * <p>🔴 拿到它之后仍然要遵守 {@link AiModelFailureMemory#registerFingerprint} 的纪律：
+     * <b>先登记指纹，再判可用性</b>。顺序反了的话，一个正在冷却的模型永远刷不到新指纹，
+     * 管理员改好配置也解不了锁。
+     *
+     * @return 与对话侧同一份记忆实例（进程内单例）
+     */
+    AiModelFailureMemory getFailureMemory();
+
 }
