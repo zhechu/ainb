@@ -25,6 +25,7 @@ import cn.enlev.ainb.module.ai.service.knowledge.splitter.MarkdownQaSplitter;
 import cn.enlev.ainb.module.ai.service.knowledge.splitter.SemanticTextSplitter;
 import cn.enlev.ainb.module.ai.service.model.AiEmbeddingFailoverService;
 import cn.enlev.ainb.module.ai.service.model.AiModelService;
+import cn.enlev.ainb.module.ai.util.AiUtils;
 import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
 import com.alibaba.cloud.ai.model.RerankModel;
 import com.alibaba.cloud.ai.model.RerankRequest;
@@ -43,6 +44,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.enlev.ainb.framework.common.util.collection.CollectionUtils.convertList;
@@ -459,21 +461,76 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
             return winner;
         }
 
+        // 🔴 先真删【旧模型】向量文件里的那些向量，再清 vector_id。顺序反了就永远删不掉了：
+        //    vector_id 一清，库里再没有任何地方记着旧向量叫什么，而 SimpleVectorStore 是整份
+        //    JSON 载入内存的 —— 于是每迁移一次就永久多出一份全库向量，文件只涨不落、启动只慢不快。
+        //    检索不会因此给出错答案（命中的 vector_id 在库里已无对应行，会被 join 掉），
+        //    所以这个泄漏是完全静默的，只能靠这里主动清。
+        int purged = purgeVectorsOfModel(knowledge);
+
         // 旧向量整个作废。清空 vector_id 而不是留着等重嵌覆盖：
         // ① 详情页的「已嵌入」进度是按 vector_id <> '' 统计的，留着旧 id 会在整个重嵌期间
         //    一直显示 100%，而那份向量其实属于一个已经调不通的模型；
         // ② 留着旧 id 的话，重嵌里的 deleteVectorStore 会拿它去【新】库删一个不存在的 id
         int cleared = segmentMapper.clearVectorIdByKnowledgeId(knowledge.getId());
         log.warn("[migrateEmbeddingModel][知识库({}) 的向量模型({}/{}) 不可用，已迁移到({}/{})；"
-                        + "原有 {} 个段落的向量作废{}]",
+                        + "原有 {} 个段落的向量作废（其中 {} 个已从旧模型的向量文件里删除）{}]",
                 knowledge.getId(), knowledge.getEmbeddingModelId(), knowledge.getEmbeddingModel(),
-                selected.getId(), selected.getModel(), cleared,
+                selected.getId(), selected.getModel(), cleared, purged,
                 reindexAfterMigration ? "，正在异步重新索引" : "，由本次重嵌接着写入");
         if (reindexAfterMigration) {
             // 🔴 必须走 self（代理），this. 调用会让 @Async 失效、变成同步重嵌，见字段注释
             self.reindexByKnowledgeIdAsync(knowledge.getId());
         }
         return selected;
+    }
+
+    /**
+     * 把知识库在<b>旧模型</b>下已经写出去的那些向量，从旧模型的向量文件里删掉
+     *
+     * <p>🔴 必须用 {@code knowledge.getEmbeddingModelId()}（内存里那个<b>旧</b>值）来解析向量库，
+     * <b>不能</b>用 {@link #getVectorStoreById(Long)}：那个重载会重新查库，而调用本方法之前
+     * {@code updateEmbeddingModelIfMatch} 已经把库里的模型编号改成新的了 ——
+     * 于是拿到的是<b>新</b>模型的库，拿新库去删旧 id 一条也删不到，还一声不响。
+     *
+     * <p>删失败只告警不抛：迁移的目的是让写入能继续，旧向量残留只是浪费磁盘，
+     * 不值得为它把整个索引流程打断。
+     *
+     * <h3>什么情况下会删不掉，以及为什么可以接受</h3>
+     * {@code getOrCreateVectorStore} 内部走 {@code validateModel}，模型被<b>禁用</b>就抛
+     * {@code MODEL_DISABLE}，被<b>删除</b>就抛 {@code MODEL_NOT_EXISTS}。所以管理员把坏模型
+     * 停掉/删掉之后再迁移，这里的清理必然失败、旧向量留在文件里。这是刻意接受的：
+     * 那种情况下<b>已经没有任何知识库指向旧模型</b>，而 {@code SimpleVectorStore} 是按需构造、
+     * 整份 JSON 载入内存的 —— 没人再指向它，就没人再把它载进内存，残留只占磁盘、不占内存，
+     * 更不影响召回正确性。反过来，真正需要清理的场景是「模型还启用着、只是额度耗尽或配置坏了」
+     * （此时别的知识库可能还指着它，文件会被反复载入），而那正是本方法能删成功的情况。
+     * 为「禁用/已删」那一档专门开一个绕过状态校验的取库接口，代价大于收益。
+     *
+     * @return 实际提交删除的向量数（旧模型压根没写出过向量时为 0）
+     */
+    private int purgeVectorsOfModel(AiKnowledgeDO knowledge) {
+        List<String> vectorIds = convertList(segmentMapper.selectListByKnowledgeId(knowledge.getId()),
+                AiKnowledgeSegmentDO::getVectorId);
+        // vector_id 的「没嵌过」是空串哨兵而不是 NULL，convertList 只过滤 null，得自己再滤一遍
+        vectorIds = vectorIds.stream()
+                .filter(vectorId -> StrUtil.isNotBlank(vectorId)
+                        && !Objects.equals(vectorId, AiKnowledgeSegmentDO.VECTOR_ID_EMPTY))
+                .collect(Collectors.toList());
+        if (CollUtil.isEmpty(vectorIds)) {
+            return 0;
+        }
+        try {
+            VectorStore staleStore = modelService.getOrCreateVectorStore(
+                    knowledge.getEmbeddingModelId(), VECTOR_STORE_METADATA_TYPES);
+            staleStore.delete(vectorIds);
+            return vectorIds.size();
+        } catch (Exception ex) {
+            log.warn("[purgeVectorsOfModel][知识库({}) 迁移时，旧模型({}/{}) 的 {} 个向量没能删掉，"
+                            + "它们会留在旧向量文件里成为孤儿（不影响召回正确性，只占磁盘）：{}]",
+                    knowledge.getId(), knowledge.getEmbeddingModelId(), knowledge.getEmbeddingModel(),
+                    vectorIds.size(), AiUtils.describeError(ex));
+            return 0;
+        }
     }
 
     /**
