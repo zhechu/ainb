@@ -265,9 +265,14 @@ enlev:
   #    语料变了（手册改版）之后必须重跑一次 doc-sync：增量判据是库里正文的 sha256，
   #    只有内容真变了的篇目才会重新切分与向量化，重跑是幂等的。
   #    base-url 是引用链接的地址前缀，换域名只改它、不用改代码。
+  #    🔴 默认值刻意留空：给个「看着能用」的路径反而更坏 —— `/` 能过「是不是目录」的校验
+  #    （Linux 下就是根目录），于是每个子目录各记一条「不存在，已跳过」的 warning 后
+  #    扫出 0 篇、接口照样返回 200，配错的方式从「报错」退化成「静默空转」。
+  #    留空则第一次调用就抛 AGENT_DOC_ROOT_PATH_MISSING，部署时设 AGENT_DOC_ROOT_PATH 即可。
+  #    手册仓库不必与服务同机：把 docs/ 同步到本机任一目录再指过去也行，同步只读不写。
   agent:
     doc:
-      root-path: /
+      root-path: ${AGENT_DOC_ROOT_PATH:}
       base-url: https://doc.enlev.cn
 
 justauth:

@@ -263,9 +263,14 @@ enlev:
   #    语料变了（手册改版）之后必须重跑一次 doc-sync：增量判据是库里正文的 sha256，
   #    只有内容真变了的篇目才会重新切分与向量化，重跑是幂等的。
   #    base-url 是引用链接的地址前缀，换域名只改它、不用改代码。
+  #    🔴 走环境变量而不是写死一个「看着能用」的值：`/` 能过「是不是目录」的校验
+  #    （Windows 下解析成当前盘根），于是每个子目录各记一条「不存在，已跳过」的 warning 后
+  #    扫出 0 篇、接口照样返回 200 —— 配错的方式从「报错」退化成「静默空转」，
+  #    正是本配置最想避免的形状。留空则第一次调用就抛 AGENT_DOC_ROOT_PATH_MISSING。
+  #    local 的默认值是本机手册仓库的位置，换机器用 AGENT_DOC_ROOT_PATH 覆盖。
   agent:
     doc:
-      root-path: /
+      root-path: ${AGENT_DOC_ROOT_PATH:C:/code/xpy-blog/docs}
       base-url: https://doc.enlev.cn
 
 justauth:
