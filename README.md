@@ -657,12 +657,13 @@ location /admin-api/ {
 | 从零搭一个应用 / 配行级权限 / 表单接审批流 / 让 AI 安全读写数据 | 使用手册 [场景教程](https://doc.enlev.cn/guide/05-scene/build-app) |
 | 六个端到端实操案例（含「一句话建一张能用的表单」） | 使用手册 [场景案例](https://doc.enlev.cn/guide/06-case/) |
 | 本地把前后端跑起来 | 开发手册 [环境准备与启动](https://doc.enlev.cn/develop/00-intro/setup) |
+| 「我要做 X，该看哪一页」 | 开发手册 [任务索引](https://doc.enlev.cn/develop/tasks) |
 | 后端架构、模块依赖、数据库约定 | 开发手册 `00-intro/{backend-architecture,database}` |
 | 低代码全链路（建模 / 表单 / 接口 / 门户 / 取号） | 开发手册 `01-lowcode/` |
 | 权限体系（授权决策 / 行过滤 / 字段模式 / 诊断） | 开发手册 `02-permission/` |
 | Agent 架构（工具 / ReAct / Plan HITL / 工作流 / 安全 / 计量） | 开发手册 `03-agent/` |
 | 上游各域怎么改 | 开发手册 `04-upstream/` |
-| 构建部署、新增功能端到端、测试规范、坑位索引 | 开发手册 `05-practice/` |
+| 构建部署、新增功能端到端、测试规范、坑位索引 | 开发手册 `06-practice/` |
 | 移动端工程结构、请求与登录态、`system_nav_node` 全链路、多端构建与坑位 | [移动端仓库 README](https://gitee.com/enlev/ainb-ui-admin-uniapp)（开发手册的 `05-mobile/` 章正在补） |
 
 ---
