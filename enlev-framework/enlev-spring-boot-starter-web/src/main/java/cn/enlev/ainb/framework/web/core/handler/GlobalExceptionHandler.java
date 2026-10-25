@@ -179,9 +179,14 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 处理 SpringMVC 请求参数类型错误
+     * 处理 SpringMVC 请求体读取失败
      *
-     * 例如说，接口上设置了 @RequestBody 实体中 xx 属性类型为 Integer，结果传递 xx 参数类型为 String
+     * 例如说，接口上设置了 @RequestBody 实体中 xx 属性类型为 Integer，结果传递 xx 参数类型为 String；
+     * 又例如说，请求体不是合法 UTF-8，Jackson 会抛 "Invalid UTF-8 start byte"。
+     *
+     * 这一类异常**全部是客户端错误**，因此不能兜底转给 defaultExceptionHandler：那条路径会
+     * log.error 并往 infra_api_error_log 插一条服务端异常，等于把调用方的脏请求记成本服务的故障，
+     * 既污染「API 错误日志」（Web 与移动端都有这个页面），也会掩盖真正的 500。
      */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     @SuppressWarnings("PatternVariableCanBeUsed")
@@ -194,7 +199,11 @@ public class GlobalExceptionHandler {
         if (StrUtil.startWith(ex.getMessage(), "Required request body is missing")) {
             return CommonResult.error(BAD_REQUEST.getCode(), "请求参数类型错误: request body 缺失");
         }
-        return defaultExceptionHandler(ServletUtils.getRequest(), ex);
+        // 其余情况（JSON 语法错误、非法编码、结构不匹配…）给出最内层原因；截断到 200 字符，
+        // 因为 Jackson 的消息可能很长，且不应把请求体原文回显给调用方。
+        Throwable cause = ex.getMostSpecificCause();
+        String reason = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+        return CommonResult.error(BAD_REQUEST.getCode(), String.format("请求参数格式错误:%s", StrUtil.maxLength(reason, 200)));
     }
 
     /**
