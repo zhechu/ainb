@@ -18,10 +18,16 @@ import java.util.regex.Pattern;
  * <p>功能特点：
  * <ul>
  *   <li>识别二级标题（## ）作为问题标记</li>
+ *   <li>第一个 ## 之前的标题与导语单独成片保留（不丢内容）</li>
  *   <li>短 QA 对保持完整（不超过 Token 限制）</li>
  *   <li>长答案智能切分，每个片段保留完整问题作为上下文</li>
  *   <li>支持自定义 Token 估算器</li>
  * </ul>
+ *
+ * <p>⚠️ 本类<b>只在文档被判定为 QA 格式时使用</b>，判据见
+ * {@code AiKnowledgeSegmentServiceImpl#isMarkdownQaFormat}（.md + ≥2 个 ## + ## 行占比 &gt; 10%）。
+ * 那是个启发式，普通手册小节多、正文短时会被误判进来 —— 所以本类必须做到<b>无论输入像不像 QA 都不丢内容</b>，
+ * 不能假设调用方已经筛过了。
  *
  * @author runzhen
  */
@@ -66,15 +72,23 @@ public class MarkdownQaSplitter extends TextSplitter {
         }
 
         // 解析 QA 对
-        List<QaPair> qaPairs = parseQaPairs(text);
-        if (CollUtil.isEmpty(qaPairs)) {
+        ParsedQa parsed = parseQaPairs(text);
+        if (CollUtil.isEmpty(parsed.qaPairs())) {
             // 如果没有识别到 QA 格式，按段落切分
             return fallbackSplit(text);
         }
 
-        // 处理每个 QA 对
         List<String> result = new ArrayList<>();
-        for (QaPair qaPair : qaPairs) {
+        // 🔴 第一个 ## 之前的内容（文档标题 + 导语）必须单独成片，不能丢。
+        //    QA 文档里它通常只是个标题，丢掉看着无害；但 detectDocumentStrategy 的判据是
+        //    「.md + ≥2 个 ## + ## 行占比 > 10%」，一篇普通手册只要小节多、正文短就会被误判成 QA，
+        //    那时丢掉的可能是一整段导语。而且这条路径一声不响：段落数看着正常、
+        //    向量化 100%、检索也不报错，用户只会觉得「知识库怎么没收录开头那段」
+        if (StrUtil.isNotBlank(parsed.preamble())) {
+            result.addAll(fallbackSplit(parsed.preamble()));
+        }
+        // 处理每个 QA 对
+        for (QaPair qaPair : parsed.qaPairs()) {
             result.addAll(splitQaPair(qaPair));
         }
         return result;
@@ -84,11 +98,10 @@ public class MarkdownQaSplitter extends TextSplitter {
      * 解析 Markdown QA 对
      *
      * @param content 文本内容
-     * @return QA 对列表
+     * @return 第一个 {@code ## } 之前的导语，以及识别出的 QA 对列表
      */
-    private List<QaPair> parseQaPairs(String content) {
+    private ParsedQa parseQaPairs(String content) {
         // 找到所有二级标题位置
-        List<QaPair> qaPairs = new ArrayList<>();
         List<Integer> headingPositions = new ArrayList<>();
         List<String> questions = new ArrayList<>();
         Matcher matcher = H2_PATTERN.matcher(content);
@@ -97,10 +110,12 @@ public class MarkdownQaSplitter extends TextSplitter {
             questions.add(matcher.group(1).trim());
         }
         if (CollUtil.isEmpty(headingPositions)) {
-            return qaPairs;
+            return new ParsedQa("", Collections.emptyList());
         }
+        String preamble = content.substring(0, headingPositions.get(0)).trim();
 
         // 提取每个 QA 对
+        List<QaPair> qaPairs = new ArrayList<>();
         for (int i = 0; i < headingPositions.size(); i++) {
             int start = headingPositions.get(i);
             int end = (i + 1 < headingPositions.size())
@@ -112,7 +127,7 @@ public class MarkdownQaSplitter extends TextSplitter {
             String answer = qaText.substring(qaText.indexOf('\n') + 1).trim();
             qaPairs.add(new QaPair(question, answer, qaText));
         }
-        return qaPairs;
+        return new ParsedQa(preamble, qaPairs);
     }
 
     /**
@@ -208,7 +223,7 @@ public class MarkdownQaSplitter extends TextSplitter {
     private List<String> splitLongParagraph(String paragraph, int availableTokens) {
         // 按句子切分
         List<String> chunks = new ArrayList<>();
-        String[] sentences = SENTENCE_PATTERN.split(paragraph);
+        List<String> sentences = splitKeepingDelimiter(paragraph);
 
         // 按句子累积切分
         StringBuilder currentChunk = new StringBuilder();
@@ -244,6 +259,29 @@ public class MarkdownQaSplitter extends TextSplitter {
             chunks.add(currentChunk.toString().trim());
         }
         return chunks.isEmpty() ? Collections.singletonList(paragraph) : chunks;
+    }
+
+    /**
+     * 按句末标点切句，<b>并把标点留在句尾</b>
+     *
+     * <p>🔴 不能用 {@code SENTENCE_PATTERN.split(paragraph)}：{@code split} 会把分隔符
+     * （{@code 。！？.!?} 及其后的空白）一起吃掉，切出来的片段于是少了句末标点。
+     * 对向量检索的影响不大，但那是<b>改写</b>了原文 —— 知识库回灌给大模型的上下文
+     * 与用户点开原文看到的不再逐字一致，而这类差异既没有日志也没有报错，没人会发现。
+     */
+    private static List<String> splitKeepingDelimiter(String paragraph) {
+        List<String> sentences = new ArrayList<>();
+        Matcher matcher = SENTENCE_PATTERN.matcher(paragraph);
+        int last = 0;
+        while (matcher.find()) {
+            sentences.add(paragraph.substring(last, matcher.end()));
+            last = matcher.end();
+        }
+        // 末句没有标点结尾时也要留下，否则最后那半句就没了
+        if (last < paragraph.length()) {
+            sentences.add(paragraph.substring(last));
+        }
+        return sentences;
     }
 
     /**
@@ -296,6 +334,14 @@ public class MarkdownQaSplitter extends TextSplitter {
         String answer;
         String fullText;
 
+    }
+
+    /**
+     * 解析结果：第一个 {@code ## } 之前的导语 + 识别出的 QA 对
+     *
+     * <p>导语单独带出来而不是就地丢掉，理由见 {@link #splitText}
+     */
+    private record ParsedQa(String preamble, List<QaPair> qaPairs) {
     }
 
     /**
