@@ -63,10 +63,13 @@ import static org.junit.jupiter.api.Assertions.fail;
  *   <li><b>本类刻意跨模块读源码树。</b>仓内的通行约定是「跨模块读不到彼此的源码树、每模块守自己」
  *       （见 {@code SubFieldSeparatorSingleSourceTest} 的域说明）。这里<b>故意不照办</b>：
  *       号码是<b>全仓共用一个空间</b>的，分模块各守一份会漏掉跨模块撞号，
- *       而且要把同一份逻辑抄 7 遍。所以它从 surefire 的工作目录（模块 basedir）<b>向上找仓库根</b>，
+ *       而且要把同一份逻辑抄 5 遍（现在的业务模块数）。所以它从 surefire 的工作目录（模块 basedir）<b>向上找仓库根</b>，
  *       再扫所有 {@code enlev-module-*}。<b>找不到仓库根就大声失败</b>，绝不静默通过。</li>
- *   <li><b>含未参与编译的模块</b>（im 在根 pom 里被注释掉了）。它今天不编译，
- *       但号码已经写死在源码里，一旦被启用就会带着撞号上线 —— 所以按磁盘扫，不按构建扫。</li>
+ *   <li><b>按磁盘扫，不按构建扫。</b>当初的理由是 im：它在根 pom 里被注释掉、不参与编译，
+ *       但号码已经写死在源码里，一旦被启用就会带着撞号上线。
+ *       {@code 12347efcd1}（2026-10-22 清除未用上的模块）把 im 连目录一起删了，
+ *       这个具体例子已经不存在，但<b>口径保留</b> —— 被注释掉的模块随时可能再出现，
+ *       而「按构建扫」看不见它，正是本类要防的那种静默豁口。</li>
  *   <li><b>不扫 src/test。</b>{@code OAuth2OpenControllerTest} 等测试里有
  *       {@code new ErrorCode(400, ...)} 这类<b>临时构造</b>，那是测试夹具、不是号码登记，不在域内。</li>
  *   <li><b>不管 {@code GlobalErrorCodeConstants}。</b>那是 HTTP 语义的 0/400/401/500/999 一套，
@@ -76,13 +79,16 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       写文档时避免这种写法即可。</li>
  * </ol>
  *
- * <h3>⚠️ 一件量到了但本类<b>不</b>断言的事</h3>
- * {@code ai} 与 {@code im} 的类注释<b>都</b>写着「使用 1-040-000-000 段」—— 两个模块共用一个号段。
- * 今天不撞，靠的是一处<b>没有写进任何文档的自发划分</b>：ai 占 {@code 1_040_000_xxx ~ 1_040_011_xxx}，
+ * <h3>⚠️ 一件曾经量到、如今已随 im 消失的事（留档，别再按它推理）</h3>
+ * {@code ai} 与 {@code im} 的类注释曾<b>都</b>写着「使用 1-040-000-000 段」—— 两个模块共用一个号段。
+ * 当时不撞，靠的是一处<b>没有写进任何文档的自发划分</b>：ai 占 {@code 1_040_000_xxx ~ 1_040_011_xxx}，
  * im 占 {@code 1_040_300_xxx ~ 1_040_900_xxx}。本类<b>没有</b>为这条划分单独写断言
- * （硬编一个 300 的边界只会把一次历史巧合固化成规矩），
- * 但第 1 条「全仓唯一」已经覆盖它的后果：真有人在 ai 里开一个 1-040-300-000 的节，
- * 与 im 撞上的那一刻本类就会红，并报出两边的常量名。
+ * （硬编一个 300 的边界只会把一次历史巧合固化成规矩）。
+ *
+ * <p>{@code 12347efcd1}（2026-10-22）删掉 im 之后，1-040 段的 {@code 300+} 整片空了出来，
+ * ai 往后扩节不必再避让任何邻居。<b>但「共用号段靠自发划分」这个形状没有消失</b>，
+ * 它只是暂时没有第二个当事人：真再撞上的那一刻，兜底的仍旧只有第 1 条「全仓唯一」，
+ * 它会红并报出两边的常量名 —— 号段归属本身依旧无人看守。
  *
  * @author 走进新时代
  */
@@ -110,15 +116,26 @@ class ErrorCodeConstantsUniquenessTest {
     /** 业务码的十位制下限：{@code 1_000_000_000} */
     private static final int BUSINESS_CODE_FLOOR = 1_000_000_000;
 
-    /** 磁盘上应有的模块数下限（2026-10-15 量到 6；crm 已从仓里删除，所以不再是 7） */
-    private static final int MODULE_FILE_FLOOR = 6;
+    /**
+     * 磁盘上应有的模块数下限
+     *
+     * <p>历史：2026-10-15 量到 6，之前是 7（crm 被删）。2026-10-22 的
+     * {@code 12347efcd1 refactor（系统）：清除未用上的模块} 又把 {@code enlev-module-im}
+     * 连目录一起删掉，于是变 5 —— 与根 pom {@code <modules>} 里的 5 个业务模块正好对齐。
+     *
+     * <p>🔴 下调下限<b>不是</b>「把守卫放松到能绿」：删模块是仓库真实变小，
+     * 而本条自检要抓的是「glob / 向上找根坏了 ⟹ 域悄悄缩水 ⟹ 上面三条断言假绿」。
+     * 判据是<b>下限必须与根 pom 的模块清单同源</b>：两者对不上才是口径坏了。
+     * 所以再加/再删业务模块时，这里与下面的 {@link #REQUIRED_MODULES} 要一起改。
+     */
+    private static final int MODULE_FILE_FLOOR = 5;
 
-    /** 全仓业务码总数下限（2026-10-15 量到 668） */
-    private static final int CODE_FLOOR = 630;
+    /** 全仓业务码总数下限（2026-10-15 量到 668；im 那 76 个随 12347efcd1 一起没了，2026-10-25 量到 603） */
+    private static final int CODE_FLOOR = 570;
 
-    /** 必须扫到的模块名 —— 少一个就说明 glob 口径坏了 */
+    /** 必须扫到的模块名 —— 少一个就说明 glob 口径坏了（im 已随 12347efcd1 从仓里删除） */
     private static final Set<String> REQUIRED_MODULES =
-            Set.of("agent", "ai", "bpm", "im", "infra", "system");
+            Set.of("agent", "ai", "bpm", "infra", "system");
 
     private record Decl(String module, int line, String name, int code, Integer declaredSection) {
 
@@ -207,13 +224,15 @@ class ErrorCodeConstantsUniquenessTest {
     }
 
     @Test
-    @DisplayName("🔴 扫描域自检：模块数、码数下限，且六个模块一个不少")
+    @DisplayName("🔴 扫描域自检：模块数、码数下限，且五个模块一个不少")
     void scanDomainIsNotVacuous() {
         List<Path> files = constantsFiles();
         assertTrue(files.size() >= MODULE_FILE_FLOOR,
                 "只扫到 " + files.size() + " 个 ErrorCodeConstants.java，少于 " + MODULE_FILE_FLOOR
-                        + "。多半是「向上找仓库根」或 glob 口径坏了 —— 那样上面三条断言会假绿，"
-                        + "别把这条自检删掉了事");
+                        + "。先跟根 pom 的 <modules> 对一下：那边是 5 个业务模块，两边应当同源。"
+                        + "对得上就是仓里真删了模块（请同步下调本下限与 REQUIRED_MODULES，"
+                        + "并在注释里记下是哪个提交删的）；对不上就是「向上找仓库根」或 glob 口径坏了 —— "
+                        + "那样上面三条断言会假绿，别把这条自检删掉了事");
 
         Set<String> found = new HashSet<>();
         for (Path f : files) {
@@ -227,7 +246,7 @@ class ErrorCodeConstantsUniquenessTest {
         int total = parseAll().size();
         assertTrue(total >= CODE_FLOOR,
                 "全仓只解析出 " + total + " 个错误码，少于 " + CODE_FLOOR
-                        + "（2026-10-15 量到的是 668）。解析口径坏了，上面三条断言会假绿");
+                        + "（2026-10-25 量到的是 603）。解析口径坏了，上面三条断言会假绿");
     }
 
     @Test

@@ -48,8 +48,11 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       AWS 的 {@code AKIA…}、GitHub 的 {@code ghp_…}、Slack 的 {@code xoxb-…}、
  *       以及带连字符或短于 32 位的 key。选这个口径是因为<b>量到的 10 把全是这个形态</b> ——
  *       真实的威胁向量就是它，放宽只会把可读的假夹具也扫进来（见下面那条 allowlist）。</li>
- *   <li><b>只扫后端 Java 源码树</b>（按 pom.xml 递归认模块，含 {@code enlev-framework} 的嵌套子模块，
- *       含被根 pom 注释掉、不参与编译的 im）。前端 {@code ainb-ui-admin-vue3}、
+ *   <li><b>只扫后端 Java 源码树</b>（按 pom.xml 递归认模块，含 {@code enlev-framework} 的嵌套子模块；
+ *       按<b>磁盘</b>认而非按构建认，所以被根 pom 注释掉、不参与编译的模块也在域内 ——
+ *       密钥写在源码里就已经进了 git，编不编译都一样泄露。
+ *       当初的具体例子是 im，{@code 12347efcd1}（2026-10-22 清除未用上的模块）已把它连目录删掉，
+ *       但这条口径保留）。前端 {@code ainb-ui-admin-vue3}、
  *       sql 脚本、yaml 配置<b>都不在域内</b> —— 前端已单独 grep 过，当前干净，但没有强制点。</li>
  *   <li><b>扫的是文本行，分不清注释与代码</b>：javadoc 里举例写一个 32 位以上的 {@code "sk-…"}
  *       也会被判违规。这是<b>刻意</b>的 —— 举例用的密钥同样会被爬虫收走。</li>
@@ -86,9 +89,25 @@ class HardcodedVendorKeyBanTest {
     private static final Set<String> ALLOWED_FILES = Set.of(
             "enlev-module-ai/src/test/java/cn/enlev/ainb/module/ai/framework/type/AiApiKeyEncryptTypeHandlerTest.java");
 
-    /** 扫描域下限：2026-10-15 量到 36 个源码根（带源码的模块，main/test 分别计）与 2926 个 .java */
+    /**
+     * 扫描域下限
+     *
+     * <p>历史：2026-10-15 量到 36 个源码根、2926 个 .java。2026-10-22 的
+     * {@code 12347efcd1 refactor（系统）：清除未用上的模块} 删掉 pay / mall / crm / erp /
+     * member / iot / mp / im 等模块共 <b>300 个 .java</b>（2926 − 300 = 2626），
+     * 之后三天里 nav-node、表单发布到 App 端等新增把它抬到 2656（2026-10-25 量到）。
+     *
+     * <p>🔴 下调下限<b>不是</b>把守卫放松到能绿。删模块是仓库真实变小，
+     * 本条自检要抓的是「按 pom.xml 递归认模块 / 向上找根」的口径坏了 ⟹ 域悄悄缩水 ⟹ 上面那条禁令假绿。
+     * 判据是<b>下限必须能由当前磁盘状态解释</b>：改这个数之前先用一条独立的 find 量一遍
+     * （完整命令写在下面 {@code scanDomainIsNotVacuous} 那条断言的报错文案里 ——
+     * 🔴 别把它抄进本 javadoc，{@code -not -path} 那个参数里的星号斜杠会提前把注释块关掉），
+     * 两边对得上才说明是仓库真变小了，对不上就是扫描口径坏了。
+     * {@code SOURCE_ROOT_FLOOR} 留在 20（2026-10-25 实测 34 个源码根）是刻意的宽松，
+     * 它只需要能抓住「递归没认到 enlev-framework 下那批嵌套子模块」这种整片漏检。
+     */
     private static final int SOURCE_ROOT_FLOOR = 20;
-    private static final int JAVA_FILE_FLOOR = 2800;
+    private static final int JAVA_FILE_FLOOR = 2500;
 
     @Test
     @DisplayName("🔴 全仓 Java 源码里不许出现真形态的厂商密钥字面量")
@@ -130,7 +149,7 @@ class HardcodedVendorKeyBanTest {
         }
         assertTrue(roots.size() >= SOURCE_ROOT_FLOOR,
                 "只认到 " + roots.size() + " 个源码根，少于 " + SOURCE_ROOT_FLOOR
-                        + "（2026-10-15 量到 36 个）。多半是「按 pom.xml 递归认模块」的口径坏了 —— "
+                        + "（2026-10-25 量到 34 个）。多半是「按 pom.xml 递归认模块」的口径坏了 —— "
                         + "那样上面那条禁令会假绿，别把这条自检删掉了事");
         assertTrue(modules.contains("enlev-module-ai"),
                 "扫描域里没有 enlev-module-ai —— 而那正是 10 把密钥的所在地，等于守卫整个扑空。实际认到：" + modules);
@@ -142,7 +161,10 @@ class HardcodedVendorKeyBanTest {
         int files = javaSources().size();
         assertTrue(files >= JAVA_FILE_FLOOR,
                 "只扫到 " + files + " 个 .java，少于 " + JAVA_FILE_FLOOR
-                        + "（2026-10-15 量到 2926）。扫描口径坏了，上面那条禁令会假绿");
+                        + "（2026-10-25 量到 2656）。先独立量一遍再下结论："
+                        + "find . -name '*.java' -not -path '*/target/*' | wc -l —— "
+                        + "与本条数字对得上就是仓库真变小了（同步下调下限并在注释记下成因），"
+                        + "对不上就是扫描口径坏了，上面那条禁令会假绿");
     }
 
     @Test
