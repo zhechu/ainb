@@ -43,6 +43,12 @@ import static cn.enlev.ainb.module.agent.enums.ErrorCodeConstants.AGENT_DOC_ROOT
  *       {@code createKnowledgeSegmentBySplitContentAsync} 的返回值<b>不是</b>完成信号</li>
  * </ol>
  *
+ * <h3>🔴 以及一件反过来的事：扫不到语料时<b>什么都不许删</b></h3>
+ * REMOVED 差集是「库里的文档名 − 本次扫到的文档名」。这个减法的右项一旦因为
+ * {@code root-path} 配错而变成空集，左项就会<b>整个</b>变成待删清单 —— 点一次同步等于
+ * 把知识库删空，而向量库的写入不在事务里、删掉补不回来。{@link #doSync()} 开头因此有
+ * 一道硬守卫（扫到 0 篇即中止），详见那里的注释与 {@link DocSyncPlan#getSkippedDirectoryCount()}。
+ *
  * @author 走进新时代
  */
 @Service
@@ -127,15 +133,18 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         plan.setRootPath(root.toString());
 
         List<DocItem> scanned = new ArrayList<>();
+        int skippedDirectories = 0;
         for (String dir : docProperties.getDirectories()) {
             Path dirPath = root.resolve(dir).normalize();
             // 防目录穿越：配置项被改坏时不该让它读到语料根之外的东西
             if (!dirPath.startsWith(root)) {
                 warnings.add("跳过越界目录：" + dir);
+                skippedDirectories++;
                 continue;
             }
             if (!Files.isDirectory(dirPath)) {
                 warnings.add("子目录不存在，已跳过：" + dir);
+                skippedDirectories++;
                 continue;
             }
             collectMarkdown(root, dirPath, scanned, warnings);
@@ -193,6 +202,7 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         plan.setReembedCount((int) documents.stream().filter(d -> STATUS_REEMBED.equals(d.getStatus())).count());
         plan.setRemovedCount((int) documents.stream().filter(d -> STATUS_REMOVED.equals(d.getStatus())).count());
         plan.setMarkdownQaCount((int) scanned.stream().filter(AgentDocSyncServiceImpl::looksLikeMarkdownQa).count());
+        plan.setSkippedDirectoryCount(skippedDirectories);
         plan.setWarnings(warnings);
         return plan;
     }
@@ -223,6 +233,37 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         result.setFailures(failures);
 
         DocSyncPlan plan = planSync();
+        List<DocItem> documents = plan.getDocuments() == null ? List.of() : plan.getDocuments();
+
+        // 0. 🔴 守卫：一篇语料都没扫到 ⟹ 整个同步中止，连知识库都不建。
+        //    root-path 配成「是目录、但底下没有语料」的路径时（实测三个 profile 都配成了 `/`，
+        //    它能过 resolveRoot 的校验），扫描必然为空，而库里既有的上百篇会**全部**落进
+        //    REMOVED 差集 —— 不拦住这一步，点一次同步就是把知识库删空。
+        //    同样不能退化成报「同步完成、0 篇」：那与「跑成功了、只是恰好没文档」在界面上无法区分。
+        int scannedCount = documents.size() - plan.getRemovedCount();
+        if (scannedCount == 0) {
+            failures.add(StrUtil.format(
+                    "语料根目录 {} 下一篇 markdown 都没扫到（配置的子目录 {}，其中 {} 个不存在或越界）。"
+                            + "已中止同步：库里既有的 {} 篇文档一篇都没删。请检查 enlev.agent.doc.root-path",
+                    plan.getRootPath(), docProperties.getDirectories(),
+                    plan.getSkippedDirectoryCount(), plan.getRemovedCount()));
+            result.setDurationMs(System.currentTimeMillis() - begin);
+            recordStatus(result, failures, begin, null);
+            return result;
+        }
+
+        // 🔴 配置的子目录有缺失 ⟹ 本次扫描不完整，REMOVED 差集里会混进「其实还在、只是没扫到」的文档。
+        //    这里**不**擅自拦下删除：拦了就等于「真的删掉整个目录」永远传播不到库里，
+        //    僵尸文档那个缺陷原地复活（那比误删更难发现，因为它是慢慢累积的）。
+        //    但必须把这件事说进执行结果 —— DocSyncResult 不带 warnings，
+        //    只在 planSync 里报的话，直接调 doc-sync 的人根本看不见。
+        if (plan.getSkippedDirectoryCount() > 0 && plan.getRemovedCount() > 0) {
+            failures.add(StrUtil.format(
+                    "配置的语料子目录有 {} 个不存在或越界，本次扫描不完整，却仍按差集删了 {} 篇文档。"
+                            + "若这不是你预期的（例如 root-path 指到了只 checkout 一半的仓库），"
+                            + "请修正 enlev.agent.doc.root-path 后重灌",
+                    plan.getSkippedDirectoryCount(), plan.getRemovedCount()));
+        }
 
         // 1. 选向量模型：取第一个可用的 type=5。
         //    没有就直接失败并说清楚 —— 灌库没有 embedding 是做不了的，
@@ -246,7 +287,6 @@ public class AgentDocSyncServiceImpl implements AgentDocSyncService {
         result.setKnowledgeId(knowledgeId);
 
         // 3. 逐篇同步：UNCHANGED 跳过，REMOVED 删掉，其余（ADDED / CHANGED / REEMBED）先删后建
-        List<DocItem> documents = plan.getDocuments() == null ? List.of() : plan.getDocuments();
         int done = 0;
         for (DocItem item : documents) {
             done++;

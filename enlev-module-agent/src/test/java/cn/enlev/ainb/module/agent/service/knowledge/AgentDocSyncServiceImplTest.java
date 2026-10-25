@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -55,7 +56,7 @@ import static org.mockito.Mockito.when;
  * 这个模块的测试一律是纯 Mockito（要加 DB 测试得先补那份配置）。
  * 语料目录用 JUnit 的临时目录现造几个 markdown，正好也把「扫盘 → 清洗 → 比对」这条链完整跑一遍。
  *
- * <h3>这组用例守的是四个「不报错但结果是错的」形态</h3>
+ * <h3>这组用例守的是六个「不报错但结果是错的」形态</h3>
  * 同步这件事的每一种失败都是<b>静默</b>的 —— 接口返回 200、计数照常好看：
  * <ol>
  *   <li><b>空转</b>：根目录没配对，扫到 0 篇，报「同步完成」；</li>
@@ -63,7 +64,12 @@ import static org.mockito.Mockito.when;
  *       每次重启白花上千次 embedding 调用；</li>
  *   <li><b>僵尸文档</b>：只增不删，改名/删页之后旧文档照样被召回，给的链接点开是 404；</li>
  *   <li><b>假完成</b>：上游切分与向量化是 {@code @Async} 的，返回时向量还没写完就报「完成」，
- *       于是召回是 0。</li>
+ *       于是召回是 0；</li>
+ *   <li><b>向量化失败不自愈</b>：embedding 被打断不改变正文，只靠 hash 比对那批段落永远补不上；</li>
+ *   <li><b>把库删空</b>：语料一篇没扫到时，REMOVED 差集的右项是空集，库里既有文档整个变成待删清单。
+ *       前五种只是白烧钱或召回不准，<b>这一种是不可逆的</b>。注意这里的取舍是「只硬拦 0 篇」：
+ *       扫到了一部分时删除照常做，只把「扫描不完整」报出来 —— 拦宽了第 3 条缺陷就会复活，
+ *       而那条恰好是本文件上面已经有用例钉住的。</li>
  * </ol>
  * 每一条都有一个用例钉住，且断言的是<b>行为</b>（抛哪个错、调了哪个方法、传了什么参数），
  * 不是内部实现细节。
@@ -396,6 +402,88 @@ public class AgentDocSyncServiceImplTest extends BaseMockitoUnitTest {
         assertTrue(result.getFailures().get(0).contains(USER_MD_PATH), "失败清单要能定位到是哪一篇");
         assertTrue(result.getFailures().get(0).contains("向量库连不上"), "要把原因带上，不是只说「失败了」");
         assertEquals(1, result.getAddedCount(), "🔴 另一篇照常灌完：一篇坏文档不该让另外 107 篇灌不进去");
+    }
+
+    // ==================== 缺陷形态六：语料扫不到时把库删空 ====================
+
+    /**
+     * 🔴 这一组钉的是<b>唯一一条会不可逆毁数据</b>的缺陷，前五种都只是「白花embedding」或「召回不准」。
+     *
+     * <p>实测形状：三个 profile 的 {@code root-path} 都配成了 {@code /}。它<b>是</b>目录，
+     * 能过 {@code resolveRoot} 的校验；但底下没有 {@code guide}/{@code develop}，
+     * 于是扫描结果为空，而 REMOVED 差集是「库里的文档名 − 扫到的文档名」——
+     * 右项为空集时，左项<b>整个</b>变成待删清单。点一次 doc-sync 就是把知识库删空，
+     * 且向量库的写入不在事务里，删掉补不回来。
+     */
+    @Test
+    @DisplayName("root-path 指向空目录 → doSync 中止，库里既有的文档一篇都不删，也不建空知识库")
+    public void testDoSyncAbortsWhenCorpusEmpty() {
+        // tempRoot 由 @TempDir 造出来、本身存在但没有任何子目录，正好是 `/` 的形状
+        when(ragApi.findKnowledgeIdByName(docProperties.getKnowledgeName())).thenReturn(KNOWLEDGE_ID);
+        when(ragApi.getDocumentContentHashes(KNOWLEDGE_ID)).thenReturn(Map.of(
+                USER_MD_PATH, DigestUtil.sha256Hex(USER_MD_SANITIZED),
+                "develop/00-intro/setup.md", DigestUtil.sha256Hex("旧内容")));
+
+        // 🔴 下面这一串刻意用 lenient 桩满「守卫不存在时会走到的每一步」。
+        //    少了它们，doSync 会在第 1 步「没有可用的向量模型」就提前返回 —— 那样一来
+        //    用例验的是「模型缺失时不删」，而不是「语料扫不到时不删」，看着绿其实白测
+        //    （本次改造的反向验证就是这么把它抓出来的）。守卫生效时它们一次都不该被调用，
+        //    故必须 lenient，否则 STRICT_STUBS 会把它们判成多余桩。
+        AiModelApi.AiModelSimpleRespDTO model = new AiModelApi.AiModelSimpleRespDTO();
+        model.setId(EMBEDDING_MODEL_ID);
+        lenient().when(modelApi.getEnabledModelList(5)).thenReturn(List.of(model));
+        lenient().when(ragApi.getOrCreateKnowledge(anyString(), anyString(), eq(EMBEDDING_MODEL_ID),
+                anyInt(), anyDouble())).thenReturn(KNOWLEDGE_ID);
+        lenient().when(ragApi.deleteDocumentByName(anyLong(), anyString())).thenReturn(1);
+        lenient().when(ragApi.countSegments(KNOWLEDGE_ID)).thenReturn(0);
+        lenient().when(ragApi.countEmbeddedSegments(KNOWLEDGE_ID)).thenReturn(0);
+
+        DocSyncPlan plan = docSyncService.planSync();
+        assertEquals(2, plan.getSkippedDirectoryCount(),
+                "guide 与 develop 都不存在，两个都得记成「跳过」——这是差集不可信的唯一判据");
+        assertEquals(2, plan.getRemovedCount(),
+                "计划阶段如实报「2 篇待删」是对的：它是诊断接口，要让人在执行前就看到");
+
+        DocSyncResult result = docSyncService.doSync();
+
+        verify(ragApi, never()).deleteDocumentByName(anyLong(), anyString());
+        assertEquals(0, result.getRemovedCount(), "没有守卫的话这里会是 2 —— 整个知识库被删空");
+        // 🔴 建库与选模型也不该发生：既然一篇都灌不进去，就别留下一个空知识库让人以为同步成功了。
+        //    用 any() 而不是 anyLong()/anyInt()：never() 的语义是「一次都没调过」，
+        //    而 anyLong() 不匹配 null，万一将来传了 null 进来，这条断言会假绿
+        verify(ragApi, never()).getOrCreateKnowledge(any(), any(), any(), any(), any());
+        verify(modelApi, never()).getEnabledModelList(anyInt());
+        assertEquals(1, result.getFailures().size());
+        assertTrue(result.getFailures().get(0).contains("root-path"),
+                "要说清去改哪个配置项，不是只说「失败了」");
+        assertTrue(result.getFailures().get(0).contains("2"),
+                "要带上「拦下了几篇的删除」，否则看不出这次守卫挡掉的是多大的动作");
+    }
+
+    @Test
+    @DisplayName("只缺一个子目录 → 删除照常执行，但「本次扫描不完整」必须出现在结果里")
+    public void testDoSyncReportsIncompleteScanWhenDirectoryMissing() throws IOException {
+        // 语料里只有 guide，develop 整个目录不存在（例如 root-path 指到了只 checkout 一半的仓库）。
+        // 🔴 这里刻意**不**拦删除：拦了就等于「真的删掉整个目录」永远传播不到库里，
+        //    上面那条僵尸文档的缺陷原地复活 —— 而它比误删更难发现，因为它是慢慢累积的。
+        //    要守的是另一件事：DocSyncResult 不带 warnings，只在 planSync 里报的话，
+        //    直接调 doc-sync 的人根本看不到「扫描不完整」，只会看到一堆绿色的计数。
+        writeDoc(USER_MD_PATH, USER_MD_RAW);
+        stubKnowledgeWith(Map.of(
+                USER_MD_PATH, DigestUtil.sha256Hex(USER_MD_SANITIZED),
+                "develop/00-intro/setup.md", DigestUtil.sha256Hex("旧内容")));
+        when(ragApi.deleteDocumentByName(KNOWLEDGE_ID, "develop/00-intro/setup.md")).thenReturn(1);
+        stubCounts(5, 5);
+
+        DocSyncPlan plan = docSyncService.planSync();
+        assertEquals(1, plan.getSkippedDirectoryCount(), "develop 不存在，要被记成跳过");
+
+        DocSyncResult result = docSyncService.doSync();
+
+        verify(ragApi).deleteDocumentByName(KNOWLEDGE_ID, "develop/00-intro/setup.md");
+        assertEquals(1, result.getRemovedCount());
+        assertTrue(result.getFailures().stream().anyMatch(f -> f.contains("扫描不完整")),
+                "🔴 删了就必须说出「这次扫描是不完整的」，否则运维无从判断这几篇该不该删");
     }
 
     // ==================== 诊断状态 ====================

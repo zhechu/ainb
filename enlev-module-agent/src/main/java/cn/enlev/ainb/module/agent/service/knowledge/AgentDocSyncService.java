@@ -66,6 +66,16 @@ public interface AgentDocSyncService {
      * 本方法会在末尾轮询段落数直到稳定（或超时），并如实把结果放进
      * {@link DocSyncResult#settled} —— 超时就报 {@code false}，绝不把「还在跑」说成「完成了」。
      *
+     * <p>🔴 <b>防误删守卫</b>：一篇语料都没扫到时<b>整个同步中止</b>，连知识库都不建。
+     * {@code root-path} 配成一个「是目录、但底下没有语料」的路径时（实测三个 profile 都配成了
+     * {@code /}，它能过 {@code resolveRoot} 的校验），扫描必然为空，而库里既有的上百篇会
+     * <b>全部</b>落进 REMOVED 差集 —— 不拦住就是把知识库删空。这里也不能只报
+     * 「同步完成、0 篇」：那与「跑成功了、只是恰好没文档」在界面上无法区分。
+     *
+     * <p>扫到了<b>一部分</b>、但配置的子目录有缺失时（{@link DocSyncPlan#getSkippedDirectoryCount()}
+     * 大于 0），删除<b>照常执行</b>、只把「本次扫描不完整」写进 {@link DocSyncResult#getFailures()}：
+     * 擅自拦下删除会让「真的删掉整个目录」永远传播不到库里，僵尸文档那个缺陷原地复活。
+     *
      * @return 同步结果
      */
     DocSyncResult doSync();
@@ -230,6 +240,19 @@ public interface AgentDocSyncService {
         private int reembedCount;
         /** 库里还有、语料里已经没有了的文档数 */
         private int removedCount;
+        /**
+         * 配置里声明了、但这次没能扫的子目录数（不存在，或越界被拦）
+         *
+         * <p>🔴 大于 0 就意味着<b>本次扫描是不完整的</b>，此时 {@link #removedCount} 这个差集里
+         * 会混进「其实还在、只是没扫到」的文档。{@link AgentDocSyncService#doSync()} 会把这个
+         * 事实写进 {@link DocSyncResult#getFailures()}，但<b>不</b>拦下删除 —— 拦了就等于
+         * 「真的删掉整个目录」永远传播不到库里，只增不删的僵尸缺陷（见类注释）原地复活。
+         * 唯一硬拦的是「一篇都没扫到」，那种情况下差集的右项是空集、左项必然全灭。
+         *
+         * <p>为什么不直接靠 {@link #warnings} 判断：那是给人看的自由文本，
+         * 拿字符串匹配来驱动一个删除决策，改一次措辞就把守卫改没了。
+         */
+        private int skippedDirectoryCount;
         /**
          * 能满足上游 {@code MARKDOWN_QA} 判据的篇数
          *
