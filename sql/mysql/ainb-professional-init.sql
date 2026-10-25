@@ -8985,8 +8985,8 @@ INSERT INTO `ai_model` VALUES (99, 6, 'qwen-mt-plus', 'qwen-mt-plus', 'TongYi', 
 INSERT INTO `ai_model` VALUES (100, 6, 'qwen3.5-plus', 'qwen3.5-plus', 'TongYi', 1, 0, 0, 1, 8192, 20, '1', '2026-10-10 22:00:33', '1', '2026-10-10 22:00:33', b'0', 1);
 INSERT INTO `ai_model` VALUES (101, 6, 'qwen-flash', 'qwen-flash', 'TongYi', 1, 0, 0, 1, 8192, 20, '1', '2026-10-10 22:01:38', '1', '2026-10-10 22:01:38', b'0', 1);
 INSERT INTO `ai_model` VALUES (102, 6, 'text-embedding-v4', 'text-embedding-v4', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:50:23', '1', '2026-10-19 01:50:23', b'0', 1);
-INSERT INTO `ai_model` VALUES (103, 6, 'gte-rerank-v2', 'gte-rerank-v2', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:51:21', '1', '2026-10-19 01:51:21', b'0', 1);
-INSERT INTO `ai_model` VALUES (104, 6, 'qwen3-vl-rerank', 'qwen3-vl-rerank', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:52:01', '1', '2026-10-19 01:52:01', b'0', 1);
+INSERT INTO `ai_model` VALUES (103, 6, 'gte-rerank-v2', 'gte-rerank-v2', 'TongYi', 6, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:51:21', '1', '2026-10-19 01:51:21', b'0', 1);
+INSERT INTO `ai_model` VALUES (104, 6, 'qwen3-vl-rerank', 'qwen3-vl-rerank', 'TongYi', 6, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:52:01', '1', '2026-10-19 01:52:01', b'0', 1);
 INSERT INTO `ai_model` VALUES (105, 6, 'qwen3-vl-embedding', 'qwen3-vl-embedding', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:52:46', '1', '2026-10-19 01:52:46', b'0', 1);
 INSERT INTO `ai_model` VALUES (106, 6, 'qwen3.7-text-embedding-flash', 'qwen3.7-text-embedding-flash', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:53:19', '1', '2026-10-19 01:53:19', b'0', 1);
 INSERT INTO `ai_model` VALUES (107, 6, 'qwen2.5-vl-embedding', 'qwen2.5-vl-embedding', 'TongYi', 5, 0, 0, NULL, NULL, NULL, '1', '2026-10-19 01:54:00', '1', '2026-10-19 01:54:00', b'0', 1);

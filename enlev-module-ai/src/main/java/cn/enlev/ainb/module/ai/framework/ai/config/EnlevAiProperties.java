@@ -357,6 +357,15 @@ public class EnlevAiProperties {
          */
         private java.util.Set<String> thinkingOnlyModels;
 
+        /**
+         * 走「<b>多模态向量</b>」端点的模型名（基础版，不含快照后缀）
+         *
+         * <p>与 {@link #multiModels} 不是一回事：那份分档<b>对话</b>端点，本份分档<b>向量</b>端点。
+         *
+         * <p>null = 用 {@code AiUtils#TONG_YI_MULTI_MODAL_EMBEDDING_MODELS}；配了非空集合 = <b>整体替换</b>。
+         */
+        private java.util.Set<String> multiModalEmbeddingModels;
+
     }
 
     /**

@@ -14,6 +14,7 @@ import cn.enlev.ainb.module.ai.enums.model.AiPlatformEnum;
 import cn.enlev.ainb.module.ai.framework.ai.config.AiAutoConfiguration;
 import cn.enlev.ainb.module.ai.framework.ai.config.EnlevAiProperties;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.baichuan.BaiChuanChatModel;
+import cn.enlev.ainb.module.ai.framework.ai.core.model.dashscope.DashScopeMultiModalEmbeddingModel;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.doubao.DouBaoChatModel;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.gemini.GeminiChatModel;
 import cn.enlev.ainb.module.ai.framework.ai.core.model.grok.GrokChatModel;
@@ -42,6 +43,9 @@ import com.alibaba.cloud.ai.dashscope.common.DashScopeApiConstants;
 import com.alibaba.cloud.ai.dashscope.embedding.DashScopeEmbeddingModel;
 import com.alibaba.cloud.ai.dashscope.embedding.DashScopeEmbeddingOptions;
 import com.alibaba.cloud.ai.dashscope.image.DashScopeImageModel;
+import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankModel;
+import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
+import com.alibaba.cloud.ai.model.RerankModel;
 import com.azure.ai.openai.OpenAIClientBuilder;
 import com.azure.core.credential.KeyCredential;
 import io.micrometer.observation.ObservationRegistry;
@@ -345,7 +349,7 @@ public class AiModelFactoryImpl implements AiModelFactory {
         return getOrCreateClient(cacheKey, (Func0<EmbeddingModel>) () -> {
             switch (platform) {
                 case TONG_YI:
-                    return buildTongYiEmbeddingModel(apiKey, model);
+                    return buildTongYiEmbeddingModel(apiKey, url, model);
                 case OPENAI:
                     return buildOpenAiEmbeddingModel(apiKey, url, model);
                 case AZURE_OPENAI:
@@ -355,6 +359,21 @@ public class AiModelFactoryImpl implements AiModelFactory {
                 default:
                     throw new IllegalArgumentException(StrUtil.format("未知平台({})", platform));
             }
+        });
+    }
+
+    @Override
+    public RerankModel getOrCreateRerankModel(AiPlatformEnum platform, String rawApiKey, String rawUrl, String model) {
+        final String apiKey = resolveSpringPlaceholders(rawApiKey);
+        final String url = resolveSpringPlaceholders(rawUrl);
+        String cacheKey = buildClientCacheKey(RerankModel.class, platform, apiKey, url, model);
+        return getOrCreateClient(cacheKey, (Func0<RerankModel>) () -> {
+            if (platform != AiPlatformEnum.TONG_YI) {
+                // 明确抛而不是回落成别的平台：重排序只有通义有 SDK 支持，
+                // 拿别的平台的名字建一个「看着像能用」的客户端，失败点会推迟到厂商那边、更难归因
+                throw new IllegalArgumentException(StrUtil.format("平台({})暂不支持重排序模型", platform));
+            }
+            return buildTongYiRerankModel(apiKey, url, model);
         });
     }
 
@@ -421,15 +440,23 @@ public class AiModelFactoryImpl implements AiModelFactory {
      * 同步 {@code call} 完全没人管 —— 本方法补的就是这一层。
      *
      * <h3>🔴 为什么手写 {@code SimpleClientHttpRequestFactory} 而不是 {@code detect()}</h3>
-     * 早先这里用 {@code ClientHttpRequestFactoryBuilder.detect()}，注释还断言「本模块 classpath
-     * 上有 httpclient5，探到的是 HttpComponents」—— <b>两句都是错的</b>：{@code dependency:tree}
-     * 里根本没有 httpclient5 / jetty-client，于是探到的是 JDK 的 {@code JdkClientHttpRequestFactory}。
-     * 而 JDK HttpClient 的 read-timeout 只兜「响应头已到达之后」的读：对着一个
-     * 「TCP 连上、一个字都不回」的挂起服务端，请求卡在等响应头那一步，read-timeout 永远不触发，
-     * 实测（本地桩服务 + read-timeout=3s）一路耗满调用方自己的 30 秒硬超时。
-     * {@code SimpleClientHttpRequestFactory} 的 read-timeout 是 socket SO_TIMEOUT，
-     * 等响应头那次 read 也在它的计量范围内，正是本方法要兜的故障形态。
+     * 因为 {@code detect()} 的结果<b>由依赖树决定，而依赖树会变</b> —— 超时语义不该跟着它漂。
+     * 实测（2026-10-26，抓 {@code DashScopeRerankModel} 的出线请求头）本模块当前探到的是
+     * <b>HttpComponents</b>：{@code User-Agent: Apache-HttpClient/5.5.2}，
+     * 由 {@code software.amazon.awssdk:apache5-client} 传递进来（{@code dependency:tree} 可复现）。
+     * 它的 socketTimeout 是 socket 级的，能兜住「等响应头」这一步，所以<b>今天</b>换成 detect() 不会出事。
+     *
+     * <p>但 awssdk 是 infra 文件存储带进来的传递依赖，跟 AI 调用毫无关系：哪天它被裁掉或换了实现，
+     * {@code detect()} 会<b>静默</b>退到 JDK 的 {@code JdkClientHttpRequestFactory}，
+     * 而 JDK HttpClient 的 read-timeout 只兜「响应头已到达之后」的读 —— 对着一个
+     * 「TCP 连上、一个字都不回」的挂起服务端，请求卡在等响应头那一步，read-timeout 永远不触发
+     * （实测：本地桩服务 + read-timeout=3s，一路耗满调用方自己的 30 秒硬超时）。
+     * {@code SimpleClientHttpRequestFactory} 的 read-timeout 同样是 socket SO_TIMEOUT，
+     * 等响应头那次 read 也在它的计量范围内，且<b>不受 classpath 上有什么 HTTP 客户端影响</b>。
      * 代价是没有连接池、不支持 PATCH：厂商对话调用全是 POST/GET 且本就一次一连接，可接受。
+     *
+     * <p>（本段曾写反过一次，断言「dependency:tree 里根本没有 httpclient5」并据此说探到的是 JDK 那档 ——
+     * 那句话是错的，已按上面的实测更正。留着这句是为了提醒：这类断言必须附可复现的测法。）
      *
      * <p>刻意<b>不</b>复用 Boot 自动配置的 {@code RestClient.Builder} bean：
      * 厂商调用的 read-timeout 需要远大于普通 Web 请求（见 {@code EnlevAiProperties.Http#readTimeout}
@@ -715,14 +742,59 @@ public class AiModelFactoryImpl implements AiModelFactory {
 
     /**
      * 可参考 {@link DashScopeEmbeddingAutoConfiguration} 的 dashscopeEmbeddingModel 方法
+     *
+     * <h3>🔴 通义的向量端点有<b>两个</b>，必须按模型名分档</h3>
+     * SDK 只给了文本向量那一个（{@code DashScopeEmbeddingModel} 把 URL 钉死成
+     * {@code TEXT_EMBEDDING_RESTFUL_URL}），jar 里零个多模态向量类、常量表里也没有那个 URL。
+     * 于是 {@code qwen3-vl-embedding} / {@code tongyi-embedding-vision-*} 这类模型被登记成「向量」之后
+     * 一律去撞文本端点，厂商回 {@code 400 InvalidParameter "url error, please check url！"}，
+     * 界面上是「连不上」。2026-10-26 三端点逐个实测：这些模型<b>本身都是好的</b>，
+     * 只是端点不对（明细见 {@link DashScopeMultiModalEmbeddingModel} 的类注释），
+     * 所以修法是补端点，不是把它们停用。分档清单与对话侧同源同纪律：实测归类 + 可配置整体替换。
+     *
+     * <h3>🔴 {@code url} 现在也吃了</h3>
+     * 与 {@link #buildTongYiChatModel} 那次（A4）同一个缺陷：{@code AiApiKeyDO.url} 配了也被静默忽略，
+     * 「私有化部署的通义网关」这类场景根本没法用，而界面上看着像生效了。
+     * 已核实当前库里唯一的通义密钥（id=6）{@code url} 是空串，所以接上默认值对现有行为是 no-op。
      */
-    private DashScopeEmbeddingModel buildTongYiEmbeddingModel(String apiKey, String model) {
-        DashScopeApi dashScopeApi = DashScopeApi.builder().apiKey(apiKey)
+    private EmbeddingModel buildTongYiEmbeddingModel(String apiKey, String url, String model) {
+        String baseUrl = StrUtil.blankToDefault(url, DashScopeApiConstants.DEFAULT_BASE_URL);
+        if (AiUtils.isTongYiMultiModalEmbeddingModel(model)) {
+            return new DashScopeMultiModalEmbeddingModel(timedRestClientBuilder(), baseUrl, apiKey,
+                    model, MetadataMode.EMBED);
+        }
+        DashScopeApi dashScopeApi = DashScopeApi.builder().baseUrl(baseUrl).apiKey(apiKey)
                 .restClientBuilder(timedRestClientBuilder())
                 .webClientBuilder(timedWebClientBuilder())
                 .build();
         DashScopeEmbeddingOptions dashScopeEmbeddingOptions = DashScopeEmbeddingOptions.builder().withModel(model).build();
         return new DashScopeEmbeddingModel(dashScopeApi, MetadataMode.EMBED, dashScopeEmbeddingOptions);
+    }
+
+    /**
+     * 重排序模型（{@code ai_model.type=6}），可参考 SDK 的 {@code DashScopeRerankAutoConfiguration}
+     *
+     * <p>🔴 它<b>不出向量</b>，所以既不能替代 {@link #buildTongYiEmbeddingModel}，也不能被它替代：
+     * 两者是不同端点（{@code TEXT_RERANK_RESTFUL_URL} vs {@code TEXT_EMBEDDING_RESTFUL_URL}）。
+     * 把 {@code gte-rerank-v2} 登记成「向量」类型、再拿它去建 EmbeddingModel，得到的正是上面那句
+     * 字面上像在怪「你填的 URL 错了」的 400 —— 库里 103/104 两行曾长期是这个形态。
+     *
+     * <p>🔴 这里配的 {@code model} 只是<b>兜底</b>，调用方在请求级 options 上写的值会压过它。
+     * 而 {@code DashScopeRerankOptions} 的无参构造自带 {@code model="gte-rerank"}，
+     * 所以「builder 出来但没调 withModel」并不是「不表态」而是「表态成 gte-rerank」——
+     * 本账号没开通那个旧模型，厂商回 403 {@code AccessDenied}，看着像权限问题、其实是模型名被改了。
+     * 调用方必须在 {@code RerankRequest} 的 options 上<b>再写一遍</b> {@code withModel}。
+     * 出线请求体的逐字证据见 {@code DashScopeRerankWireContractTest}。
+     */
+    private RerankModel buildTongYiRerankModel(String apiKey, String url, String model) {
+        DashScopeApi dashScopeApi = DashScopeApi.builder()
+                .baseUrl(StrUtil.blankToDefault(url, DashScopeApiConstants.DEFAULT_BASE_URL))
+                .apiKey(apiKey)
+                .restClientBuilder(timedRestClientBuilder())
+                .webClientBuilder(timedWebClientBuilder())
+                .build();
+        return new DashScopeRerankModel(dashScopeApi,
+                DashScopeRerankOptions.builder().withModel(model).build());
     }
 
     private OllamaEmbeddingModel buildOllamaEmbeddingModel(String url, String model) {

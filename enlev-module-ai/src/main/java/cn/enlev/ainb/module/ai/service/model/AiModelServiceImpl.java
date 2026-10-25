@@ -17,17 +17,26 @@ import cn.enlev.ainb.module.ai.dal.dataobject.model.AiApiKeyDO;
 import cn.enlev.ainb.module.ai.dal.dataobject.model.AiModelDO;
 import cn.enlev.ainb.module.ai.dal.mysql.model.AiChatMapper;
 import cn.enlev.ainb.module.ai.util.AiUtils;
+import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
+import com.alibaba.cloud.ai.dashscope.rerank.DashScopeRerankOptions;
+import com.alibaba.cloud.ai.dashscope.spec.DashScopeApiSpec;
+import com.alibaba.cloud.ai.document.DocumentWithScore;
+import com.alibaba.cloud.ai.model.RerankModel;
+import com.alibaba.cloud.ai.model.RerankRequest;
+import com.alibaba.cloud.ai.model.RerankResponse;
 import com.mzt.logapi.context.LogRecordContext;
 import com.mzt.logapi.service.impl.DiffParseFunction;
 import com.mzt.logapi.starter.annotation.LogRecord;
 import jakarta.annotation.Resource;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.EmptyUsage;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
@@ -91,6 +100,26 @@ public class AiModelServiceImpl implements AiModelService {
      * <p>不按模型自身的 {@code maxTokens}（可能是 8192）去烧：一次点按不该产生一次长对话的账单。
      */
     private static final int TEST_MAX_TOKENS = 256;
+
+    /**
+     * 厂商「端点不匹配」的原文特征
+     *
+     * <p>通义在「模型名不归这个端点管」时逐字回 {@code InvalidParameter "url error, please check url！"}，
+     * 三个端点（文本向量 / 多模态向量 / 重排序）互撞时都是这一句，2026-10-26 实测。
+     * 认这一句而不是认 HTTP 400，是因为 400 还有一堆别的成因（模型名不存在、参数越界），
+     * 那些不该被引到「去核对模型类型」这条路上。
+     */
+    private static final String EMBEDDING_URL_ERROR_MARKER = "url error";
+
+    /** 重排序探活的查询 */
+    private static final String RERANK_TEST_QUERY = "启凌智搭的知识库支持哪些向量模型";
+    /** 重排序探活的<b>相关</b>候选：与查询同主题，理应排在前面 */
+    private static final String RERANK_TEST_RELATED =
+            "启凌智搭的知识库按向量模型分文件存向量，切换模型需要重新嵌入全部段落。";
+    /** 重排序探活的<b>无关</b>候选：用来确认「排序真的排了」，而不是随便回两条 */
+    private static final String RERANK_TEST_UNRELATED = "紫色河马在星期四下午三点十七分跳了一支探戈。";
+    /** 重排序探活的 topN，等于候选数（截断了就看不出「少返回一条」这类异常） */
+    private static final int RERANK_TEST_TOP_N = 2;
 
     private static final AtomicInteger TEST_THREAD_SEQ = new AtomicInteger();
 
@@ -273,15 +302,24 @@ public class AiModelServiceImpl implements AiModelService {
         //    把「测试方式不对」误报成「模型坏了」，管理员会照着错的方向反复启停一个正常的模型
         //    （与本模块「不替 error 编病因」那条纪律是同一件事）。
         //    实测形态：9 个启用的向量模型点测试全部「连不上」，而同一个密钥下的对话模型全部正常。
+        //
+        //    🔴 分流之后仍有 6/9 失败，于是 2026-10-26 直连厂商三端点逐个复测，根因不在本方法而在
+        //    「登记成向量」这件事本身：103/104 是重排序模型（只有 rerank 端点通）、
+        //    105/107/108/109 是多模态向量模型（只有多模态向量端点通），65 是真的免费额度耗尽。
+        //    前两类已由「补 rerank 分档 + 补多模态向量端点」修掉，见 testRerankModel 与
+        //    AiUtils#isTongYiMultiModalEmbeddingModel；第三类是诚实结论，不该被"修"成绿。
         Integer type = model.getType();
         if (AiModelTypeEnum.EMBEDDING.getType().equals(type)) {
             return testEmbeddingModel(respVO, model, apiKey, timeoutSeconds);
         }
+        if (AiModelTypeEnum.RERANK.getType().equals(type)) {
+            return testRerankModel(respVO, model, apiKey, timeoutSeconds);
+        }
         if (!AiModelTypeEnum.CHAT.getType().equals(type)) {
-            // 图片 / 语音 / 视频 / 重排序各自有独立端点，本端点一个都不打。
+            // 图片 / 语音 / 视频各自有独立端点，本端点一个都不打。
             // 明确说「不支持」，而不是拿它们的模型名去撞对话端点、再把撞出来的 400 当成结论回显
             return respVO.setErrorMsg(StrUtil.format(
-                    "模型类型「{}」暂不支持连通性测试：本端点只会打【对话】与【向量】两类端点。"
+                    "模型类型「{}」暂不支持连通性测试：本端点只会打【对话】【向量】【重排】三类端点。"
                             + "拿 {} 模型的标识去打对话端点只会得到一句厂商 400，那说明的是测试方式不对，不是模型坏了",
                     describeModelType(type), describeModelType(type)));
         }
@@ -350,10 +388,83 @@ public class AiModelServiceImpl implements AiModelService {
             return respVO.setErrorMsg(abbreviate(AiUtils.describeError(ex), TEST_ERROR_MAX_LENGTH));
         }
 
-        return invokeProbe(respVO, timeoutSeconds,
+        return explainEmbeddingEndpointMismatch(model, invokeProbe(respVO, timeoutSeconds,
                 () -> embeddingModel.call(new EmbeddingRequest(
                         List.of(TEST_PROMPT), EmbeddingOptions.builder().build())),
-                (vo, response) -> fillEmbeddingTestSuccess(vo, response));
+                (vo, response) -> fillEmbeddingTestSuccess(vo, response)));
+    }
+
+    /**
+     * 把厂商那句「url error」翻译成管理员真能照着做的话
+     *
+     * <p>🔴 这句原文是本项目排查代价最高的一句：它字面上在说「你填的 URL 错了」，
+     * 而<b>通义向量调用的 URL 压根不由管理员填</b> —— {@code buildTongYiEmbeddingModel}
+     * 端点写死在代码里，密钥表的 {@code url} 为空时走官方默认域名。
+     * 它真正的含义是「这个模型名不由该端点提供」，实测在两种情况下逐字出现：
+     * 把重排序模型（{@code gte-rerank-v2}）或多模态向量模型（{@code qwen3-vl-embedding}）
+     * 登记成了「向量」类型。2026-10-26 库里 9 个启用的向量模型有 6 个是这两种，
+     * 管理员照着字面反复改密钥 URL，一个都改不好。
+     *
+     * <p>厂商原文<b>逐字保留</b>在前、解释追加在后：原文是证据，解释是导引，
+     * 只留解释就成了「替厂商编病因」，只留原文就是现在这个没人看得懂的局面。
+     */
+    private static AiModelTestRespVO explainEmbeddingEndpointMismatch(AiModelDO model, AiModelTestRespVO respVO) {
+        if (Boolean.TRUE.equals(respVO.getSuccess()) || StrUtil.isBlank(respVO.getErrorMsg())
+                || !StrUtil.containsIgnoreCase(respVO.getErrorMsg(), EMBEDDING_URL_ERROR_MARKER)) {
+            return respVO;
+        }
+        return respVO.setErrorMsg(respVO.getErrorMsg() + StrUtil.format(
+                "\n↳ 这句「url error」不是在说你填的接口地址错了：向量端点由代码按模型名路由，"
+                        + "密钥里的 URL 留空时走厂商默认域名，两种情况都不由你填。"
+                        + "它真正的意思是【{}】这个模型名不由向量端点提供 —— 实测在「把重排序模型"
+                        + "或多模态向量模型登记成向量类型」时逐字出现。请核对模型类型与模型名，"
+                        + "不要去改密钥里的 URL。", model.getModel()));
+    }
+
+    /**
+     * 测重排序模型（{@code type=6}）
+     *
+     * <p>🔴 判据与向量模型完全不同，所以必须有独立分支：重排序<b>不出向量</b>，
+     * 它收「一个查询 + 若干候选文档」、回「按相关度排序的结果」。
+     * 拿重排序模型名去建 {@code EmbeddingModel} 只会得到厂商一句
+     * {@code 400 InvalidParameter "url error, please check url！"} —— 而这句字面上像在怪
+     * 管理员填错了 URL，是本模块排查代价最高的一句（见 {@link #explainEmbeddingEndpointMismatch}）。
+     * 库里 103/104 两行（{@code gte-rerank-v2}、{@code qwen3-vl-rerank}）曾长期是这个形态：
+     * 直连厂商实测它们<b>只有 rerank 端点通</b>，模型本身是好的。
+     *
+     * <p>探活用的查询与候选刻意让相关度<b>拉得开</b>（一条明显相关、一条明显无关），
+     * 这样「返回了结果」才是有意义的结论；两条都无关的话，排序对不对根本看不出来。
+     */
+    private AiModelTestRespVO testRerankModel(AiModelTestRespVO respVO, AiModelDO model, AiApiKeyDO apiKey,
+                                              Integer timeoutSeconds) {
+        final RerankModel rerankModel;
+        final RerankRequest request;
+        try {
+            AiUtils.validateApiKey(apiKey.getApiKey());
+            rerankModel = modelFactory.getOrCreateRerankModel(
+                    AiPlatformEnum.validatePlatform(apiKey.getPlatform()), apiKey.getApiKey(), apiKey.getUrl(),
+                    model.getModel());
+            // topN 给满候选数：探活要看的是「能不能排序」，截断成 1 条会让「少返回一条」这类
+            // 异常形态看不出来。returnDocuments 关掉，省流量也省得把候选原文再回显一遍
+            //
+            // 🔴 withModel 不是冗余，少了它厂商会回 403 AccessDenied（实测 2026-10-26，
+            //    {@code DashScopeRerankWireContractTest} 抓下了出线请求逐字钉住）：
+            //    {@code DashScopeRerankOptions} 的无参构造把 model 初始化成了 {@code "gte-rerank"}
+            //    （topN=3、returnDocuments=false 同理），所以这里 builder 出来的 options
+            //    <b>没有</b>「model 为 null」这一档；而 {@code DashScopeRerankModel#mergeOptions}
+            //    是「请求级非 null 就压过构造时的默认值」，于是 getOrCreateRerankModel 里配的
+            //    gte-rerank-v2 被静默改写成 gte-rerank —— 一个本账号没开通的旧模型。
+            //    与 AiUtils 那条「enableThinking 没有『不发这个字段』这一档」是同一个陷阱形状。
+            request = new RerankRequest(RERANK_TEST_QUERY,
+                    List.of(new Document(RERANK_TEST_RELATED), new Document(RERANK_TEST_UNRELATED)),
+                    DashScopeRerankOptions.builder().withModel(model.getModel())
+                            .withTopN(RERANK_TEST_TOP_N).withReturnDocuments(false).build());
+        } catch (Exception ex) {
+            return respVO.setErrorMsg(abbreviate(AiUtils.describeError(ex), TEST_ERROR_MAX_LENGTH));
+        }
+
+        return invokeProbe(respVO, timeoutSeconds, () -> rerankModel.call(request),
+                (vo, response) -> fillRerankTestSuccess(vo, response));
     }
 
     /**
@@ -501,9 +612,124 @@ public class AiModelServiceImpl implements AiModelService {
         respVO.setReply(respVO.getEmbeddingDimensions() == null
                 ? "（厂商返回了响应，但里面没有向量）"
                 : StrUtil.format("向量生成成功，维度 {}", respVO.getEmbeddingDimensions()));
-        if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
-            respVO.setPromptTokens(response.getMetadata().getUsage().getPromptTokens());
+        respVO.setPromptTokens(promptTokensOrNull(
+                response.getMetadata() == null ? null : response.getMetadata().getUsage()));
+    }
+
+    /**
+     * 厂商<b>确实报了</b>用量才返回数字，否则 null
+     *
+     * <p>🔴 spring-ai 的 {@code EmbeddingResponseMetadata#getUsage} 在字段为 null 时
+     * 每次 {@code new} 一个 {@link EmptyUsage} 顶上（已用 javap 核过它的字节码），
+     * 所以「非 null」<b>不等于</b>「厂商报了」。直接取 {@code getPromptTokens()}
+     * 会把 {@code EmptyUsage} 那个 0 回显成「输入 Token 0」——一个厂商从没说过的数字。
+     * 与本类「不替 error 编病因」是同一条纪律：宁可留空，也不填一个看着像事实的 0。
+     *
+     * <h3>🔴 为什么还要退一步取 total</h3>
+     * 通义三个端点的 {@code usage} <b>字段名互不统一</b>，而 {@code DashScopeAiUsage#getPromptTokens}
+     * 只读 {@code input_tokens}（javap 核实，它返回的是 {@code TokenUsage#inputTokens()}）。
+     * 2026-10-26 直连厂商逐字实测（{@code _evidence/probe-rerank-usage.mjs}）：
+     * <pre>
+     *   端点                  模型                            usage 原文
+     *   rerank                gte-rerank-v2                   {"total_tokens":79}                    ← 没有 input_tokens
+     *   rerank                qwen3-vl-rerank                 {"image_tokens":0,"input_tokens":198,"total_tokens":198}
+     *   text-embedding        text-embedding-v4               {"total_tokens":12}                    ← 没有 input_tokens
+     *   text-embedding        qwen3.7-text-embedding-flash    {"prompt_tokens":26,…,"total_tokens":26} ← 叫 prompt_tokens
+     *   multimodal-embedding  qwen3-vl-embedding              {"image_tokens":0,"input_tokens":31,"total_tokens":31}
+     *   multimodal-embedding  qwen2.5-vl-embedding            {"image_tokens":0,"input_tokens":31}   ← 没有 total_tokens
+     *   multimodal-embedding  tongyi-embedding-vision-*       {"input_tokens":12,…,"output_tokens":1,"total_tokens":13}
+     * </pre>
+     * 也就是说 7 个能通的模型里有 <b>3 个</b>报了用量却被这一格静默丢掉：弹窗上 token 空着，
+     * 管理员只能猜「是不是厂商没计费」。{@code TokenUsage} 里压根没有 {@code prompt_tokens}
+     * 对应的字段，所以那一档也只能靠 total 兜住。
+     *
+     * <p>退到 total 在这里是<b>语义安全</b>的：本方法只被向量与重排序两条分支调用，
+     * 两者都不生成输出 token，实测每一档 {@code total} 都等于 {@code input}
+     * （{@code tongyi-embedding-vision-*} 是唯一报了 {@code output_tokens:1} 的，
+     * 但它有 {@code input_tokens}，走不到这条退路）。对话分支不经这里 ——
+     * 它的输入/输出要分别回显，见 {@link #fillChatTestSuccess}。
+     *
+     * <h3>🔴 为什么「{@code promptTokens} 为 0」也要当成「没报」，还得去 nativeUsage 里捞</h3>
+     * 上面那条只判 null 的规则在重排序分支上生效了（{@code gte-rerank-v2} 实测回显 79），
+     * 但文本向量分支上<b>没生效</b>，而且是三层叠在一起（全部 javap 核实字节码）：
+     * <ol>
+     *   <li>{@code DashScopeApiSpec.EmbeddingUsage} 把 {@code total_tokens} 正确解析进了自己的
+     *       record 字段（{@code @JsonProperty("total_tokens") Long totalTokens}），
+     *       但它的 {@code getPromptTokens()} 与 {@code getCompletionTokens()}
+     *       <b>字节码就是 {@code aconst_null}</b> —— 硬编码返回 null；</li>
+     *   <li>{@code DashScopeEmbeddingModel#getDefaultUsage} 取的是
+     *       {@code usage.getTotalTokens()}（{@code Usage} 接口的 <b>default</b> 方法，
+     *       实现是 {@code (prompt ?? 0) + (completion ?? 0)}）而不是 record 自己的
+     *       {@code totalTokens()} 访问器 —— 于是刚解析出来的 12 在这一步被算成了 0，
+     *       <b>SDK 自己把厂商报的数字弄丢了</b>；</li>
+     *   <li>{@code DefaultUsage} 的构造再把 null 一律按 0 处理，所以到本方法手里
+     *       {@code getPromptTokens()} 是 0 而不是 null，「厂商没报 input」这个信号也没了。</li>
+     * </ol>
+     * 好在 {@code DefaultUsage} 的第 4 个构造参数原样留着厂商对象，
+     * {@code getNativeUsage()} 能拿回那个 {@code EmbeddingUsage}，
+     * 它的 {@code totalTokens()} 访问器<b>没被改掉</b>，12 还在里面。所以这里多走一步。
+     *
+     * <p>向量与重排序都不可能对一段非空文本报 0 个 token，所以把 0 与 null 同等看待；
+     * 三条路都取不到正数就返回 null，让那一格空着。
+     *
+     * <p>🔴 {@code getTotalTokens()} 不能无条件调：{@code DashScopeAiUsage}（重排序那条路用的）
+     * 在 {@code total} 与 {@code input} 都为 null 时会 NPE（字节码里是
+     * {@code getPromptTokens().intValue() + getCompletionTokens().intValue()}，
+     * 与 {@code Usage} 接口那个 null 安全的 default 实现不是一回事），
+     * 而「厂商什么都没报」恰恰是本方法该返回 null 的那一档。
+     */
+    private static Integer promptTokensOrNull(Usage usage) {
+        if (usage == null || usage instanceof EmptyUsage) {
+            return null;
         }
+        Integer promptTokens = usage.getPromptTokens();
+        if (promptTokens != null && promptTokens > 0) {
+            return promptTokens;
+        }
+        // 文本向量这一路：SDK 把 total_tokens 算成了 0，原始值只在 nativeUsage 里还活着
+        if (usage.getNativeUsage() instanceof DashScopeApiSpec.EmbeddingUsage embeddingUsage) {
+            Long totalTokens = embeddingUsage.totalTokens();
+            if (totalTokens != null && totalTokens > 0) {
+                return totalTokens.intValue();
+            }
+        }
+        try {
+            Integer totalTokens = usage.getTotalTokens();
+            return totalTokens != null && totalTokens > 0 ? totalTokens : null;
+        } catch (NullPointerException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 重排序模型调通之后填的字段
+     *
+     * <p>{@code reply} 这一格对重排序模型不是「回复」，但它是弹窗里唯一一块能放结论的地方，
+     * 与向量模型那格同一个用法：回一句<b>可核对的事实</b>而不是留空 ——
+     * 留空会让「模型可用」这个绿条没有任何佐证。
+     *
+     * <p>🔴 回显<b>首条是哪个候选</b>而不只回条数：条数对不代表排序对。
+     * 探活的两个候选是刻意设计成一条相关、一条无关的（见 {@code RERANK_TEST_*}），
+     * 所以「首条是相关那条」才是真正说明模型在干活的证据。厂商偶尔不给分，
+     * 那就不给分，不编一个数出来。
+     *
+     * <p>{@code embeddingDimensions} 与 {@code completionTokens} 刻意不填：
+     * 重排序既不出向量也不生成 token，填 0 会被读成「厂商说它是 0」。
+     */
+    private static void fillRerankTestSuccess(AiModelTestRespVO respVO, RerankResponse response) {
+        List<DocumentWithScore> results = response == null ? null : response.getResults();
+        if (CollUtil.isEmpty(results)) {
+            respVO.setReply("（厂商返回了响应，但里面没有排序结果）");
+        } else {
+            DocumentWithScore top = results.get(0);
+            String score = top.getScore() == null ? "厂商未给分" : String.format("%.4f", top.getScore());
+            String topText = top.getOutput() == null ? null : top.getOutput().getText();
+            respVO.setReply(StrUtil.format("重排序成功，返回 {} 条，首条相关度 {}{}", results.size(), score,
+                    StrUtil.isBlank(topText) ? "" : StrUtil.format("（首条是「{}」）",
+                            StrUtil.maxLength(topText, TEST_REPLY_MAX_LENGTH))));
+        }
+        respVO.setPromptTokens(promptTokensOrNull(response == null || response.getMetadata() == null
+                ? null : response.getMetadata().getUsage()));
     }
 
     private static int clampTimeout(Integer timeoutSeconds) {

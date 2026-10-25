@@ -199,6 +199,29 @@ public class AiUtils {
     private static final Pattern TONG_YI_SNAPSHOT_SUFFIX = Pattern.compile("(-\\d{4}-\\d{2}-\\d{2}|-latest)$");
 
     /**
+     * 通义千问要走「<b>多模态向量</b>」端点的模型，即 {@code type=向量} 但不归文本向量端点管
+     *
+     * <p>与 {@link #TONG_YI_MULTI_MODELS} 是<b>两回事</b>，别混：那份管的是<b>对话</b>模型的
+     * 文本/多模态生成端点分档，本份管的是<b>向量</b>模型的端点分档。两者恰好都叫「多模态」，
+     * 且都靠 {@code -vl-} 这类名字认，所以最容易看串。
+     *
+     * <p>🔴 2026-10-26 直连 {@code dashscope.aliyuncs.com} 三端点逐个实测（同一密钥，见
+     * {@code DashScopeMultiModalEmbeddingModel} 类注释里那张表）：下面 4 个只有多模态向量端点通，
+     * 打文本向量端点一律 {@code 400 InvalidParameter "url error, please check url！"}；
+     * 而 {@code text-embedding-v4} / {@code qwen3.7-text-embedding-flash} 反过来只有文本端点通。
+     * 归类以实测为准，不能按系列名推断 —— 与 {@link #TONG_YI_MULTI_MODELS} 那条纪律同源。
+     *
+     * <p>可配（{@code enlev.ai.tongyi.multi-modal-embedding-models}）的理由也一样：
+     * 「哪个模型归哪个端点」只有厂商知道，写死在代码里就等于「冒出一个同类新模型必须发版」。
+     */
+    public static final Set<String> TONG_YI_MULTI_MODAL_EMBEDDING_MODELS = SetUtils.asSet(
+            // 视觉语言向量（qwen-vl 系的 embedding 档）
+            "qwen3-vl-embedding", "qwen2.5-vl-embedding",
+            // 通义视觉向量
+            "tongyi-embedding-vision-flash", "tongyi-embedding-vision-plus"
+    );
+
+    /**
      * 判断通义千问模型是否要走多模态端点（读配置，配了就用配的）
      *
      * @param model 模型名，例如 qwen3.7-plus-2026-05-26
@@ -219,6 +242,23 @@ public class AiUtils {
      */
     static boolean isTongYiMultiModel(String model, Set<String> multiModels) {
         return matchesIgnoringSnapshot(model, multiModels);
+    }
+
+    /**
+     * 判断通义千问<b>向量</b>模型是否要走多模态向量端点（读配置，配了就用配的）
+     *
+     * @param model 模型名，例如 qwen3-vl-embedding
+     * @return 是否多模态向量模型
+     */
+    public static boolean isTongYiMultiModalEmbeddingModel(String model) {
+        return isTongYiMultiModalEmbeddingModel(model, configuredMultiModalEmbeddingModels());
+    }
+
+    /**
+     * 纯函数版，理由同 {@link #isTongYiMultiModel(String, Set)}
+     */
+    static boolean isTongYiMultiModalEmbeddingModel(String model, Set<String> multiModalEmbeddingModels) {
+        return matchesIgnoringSnapshot(model, multiModalEmbeddingModels);
     }
 
     /**
@@ -291,6 +331,15 @@ public class AiUtils {
         EnlevAiProperties.TongYi tongYi = tongYiProperties();
         Set<String> configured = tongYi == null ? null : tongYi.getThinkingOnlyModels();
         return configured == null ? TONG_YI_THINKING_ONLY_MODELS : configured;
+    }
+
+    /**
+     * 生效的「多模态向量」清单，语义同 {@link #configuredMultiModels()}
+     */
+    private static Set<String> configuredMultiModalEmbeddingModels() {
+        EnlevAiProperties.TongYi tongYi = tongYiProperties();
+        Set<String> configured = tongYi == null ? null : tongYi.getMultiModalEmbeddingModels();
+        return configured == null ? TONG_YI_MULTI_MODAL_EMBEDDING_MODELS : configured;
     }
 
     /**

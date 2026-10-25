@@ -257,6 +257,65 @@ class AiUtilsTest {
         }
     }
 
+    /**
+     * 🔴 向量端点的分档表必须与对话端点那张<b>互相独立</b>
+     *
+     * <p>两张表都叫「多模态」、都靠 {@code -vl-} 这类名字认，所以最容易看串：
+     * {@code qwen3-vl-plus} 是<b>对话</b>模型（走多模态生成端点），
+     * {@code qwen3-vl-embedding} 是<b>向量</b>模型（走多模态向量端点）。
+     * 下面 4 个命中项全部是 2026-10-26 直连厂商三端点逐个实测出来的（明细见
+     * {@code sql/mysql/update/2026-10-26-ai-model-rerank-type.sql} 头部那张表），
+     * 不是按系列名推断的 —— 与对话侧「qwen3.7-max 是纯文本主干例外」那条纪律同源。
+     *
+     * <p>它守的失效形态：这张表若漏掉一个名字，该模型会被送去撞文本向量端点，
+     * 厂商回 {@code 400 InvalidParameter "url error, please check url！"}，
+     * 界面上是「模型连不上」，而模型本身是好的 —— 库里曾长期有 4 行是这个形态。
+     */
+    @Test
+    void testMultiModalEmbeddingRoutingTable() {
+        // 实测只有多模态向量端点通的 4 个
+        for (String model : new String[]{"qwen3-vl-embedding", "qwen2.5-vl-embedding",
+                "tongyi-embedding-vision-flash", "tongyi-embedding-vision-plus"}) {
+            assertTrue(AiUtils.isTongYiMultiModalEmbeddingModel(model), model + " 应走多模态向量端点");
+        }
+        // 实测只有文本向量端点通的，必须留在文本端点（误判过去就是另一种 url error）
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("text-embedding-v4"));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3.7-text-embedding-flash"));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3.7-text-embedding"));
+        // 重排序模型不出向量，不该进本表（它由 ai_model.type=6 分档，见上面那个脚本）
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("gte-rerank-v2"));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3-vl-rerank"));
+        // 🔴 对话侧那张表的名字一个都不能漏进向量侧：两张表都靠 -vl- 认，看串了就是这几条红
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3-vl-plus"));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3.6-plus"));
+        // 空白不炸
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel(null));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("  "));
+    }
+
+    /**
+     * 快照后缀对向量侧同样要剥，且配置同样是<b>整体替换</b>内置清单
+     *
+     * <p>剥后缀这条与对话侧共用 {@code matchesIgnoringSnapshot}，钉它是为了不让
+     * 日后有人给向量侧另写一套匹配（两套必然漂移）。配置整体替换的语义与
+     * {@link #testRoutingTables_configuredSetReplacesBuiltIn()} 同源：null = 用内置，
+     * {@code []} = 清空，两者在 yaml 里长得像而语义完全不同。
+     */
+    @Test
+    void testMultiModalEmbeddingRoutingTable_snapshotAndConfigOverride() {
+        assertTrue(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3-vl-embedding-2026-01-01"),
+                "阿里云逐月新增快照名，剥后缀是内置行为，不靠把快照名逐个补进清单");
+        assertTrue(AiUtils.isTongYiMultiModalEmbeddingModel("tongyi-embedding-vision-plus-latest"));
+
+        Set<String> configured = Set.of("my-private-embedding");
+        assertTrue(AiUtils.isTongYiMultiModalEmbeddingModel("my-private-embedding", configured));
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3-vl-embedding", configured),
+                "配置整体替换内置清单，不是追加");
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel("qwen3-vl-embedding", Set.of()),
+                "显式空集合 = 清空");
+        assertFalse(AiUtils.isTongYiMultiModalEmbeddingModel(null, configured));
+    }
+
     private static Boolean thinking(String model, Boolean requested) {
         return ((DashScopeChatOptions) AiUtils.buildChatOptions(AiPlatformEnum.TONG_YI, model,
                 0.7, 2000, null, null, requested)).getEnableThinking();

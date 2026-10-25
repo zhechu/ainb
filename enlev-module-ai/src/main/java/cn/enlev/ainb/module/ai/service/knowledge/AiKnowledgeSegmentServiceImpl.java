@@ -345,6 +345,17 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
 
         // 2. Rerank 重排序
         if (rerankModel != null) {
+            // 🔴 已知缺陷（2026-10-26 实测钉住，见 DashScopeRerankWireContractTest）：
+            //    这里 builder 出来的请求级 options <b>没有「model 为 null」这一档</b> ——
+            //    DashScopeRerankOptions 的无参构造把 model 初始化成了 "gte-rerank"，
+            //    而 DashScopeRerankModel#mergeOptions 是「请求级非 null 就压过构造时默认值」，
+            //    于是 spring.ai.dashscope.rerank.options.model 配成什么都会被静默改写成
+            //    gte-rerank（一个本账号没开通的旧模型 ⟹ 厂商回 403 AccessDenied）。
+            //    修法是在这行补 .withModel(<配置里的模型名>)，但「模型名从哪来」是个待定决策：
+            //    本项目其余地方的模型一律存在 ai_model 表里按知识库选（type=6 就是重排序），
+            //    只有这条走 Spring 的 yaml 自动配置。两条口径该统一到哪边，不由这次改动决定。
+            //    当前 spring.ai.model.rerank=false（application.yaml:190），rerankModel 恒为 null，
+            //    本分支进不来 —— 所以它是雷而不是火。谁要开启 rerank，先把上面这句决策做掉。
             RerankResponse rerankResponse = rerankModel.call(new RerankRequest(reqBO.getContent(), documents,
                     DashScopeRerankOptions.builder().withTopN(topK).build()));
             documents = convertList(rerankResponse.getResults(),
