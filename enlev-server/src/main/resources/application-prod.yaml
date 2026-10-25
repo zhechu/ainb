@@ -15,11 +15,15 @@ spring:
       web-stat-filter:
         enabled: true
       stat-view-servlet:
-        enabled: true
-        allow: # 设置白名单，不填则允许所有访问
+        # 🔴 生产默认关闭，要开必须显式给环境变量。实测「开着 + allow 留空」的形状是无口令公开的：
+        #    /druid/datasource.json 直接给出 JDBC URL、库名与用户名，/druid/sql.json 给出全部已执行 SQL，
+        #    /druid/weburi.json 给出全部接口路径。而 SecurityConfiguration 里那句 /druid/** permitAll
+        #    是**必须**的（Druid 自带的登录页要能访问到），所以防护只能落在这里，不能指望 Spring Security。
+        enabled: ${DRUID_STAT_VIEW_ENABLED:false}
+        allow: ${DRUID_STAT_VIEW_ALLOW:} # 设置白名单，不填则允许所有访问
         url-pattern: /druid/*
-        login-username: # 控制台管理用户名和密码
-        login-password:
+        login-username: ${DRUID_STAT_VIEW_USERNAME:} # 控制台管理用户名和密码。口令走环境变量，不要写进本文件（它入库）
+        login-password: ${DRUID_STAT_VIEW_PASSWORD:}
       filter:
         stat:
           enabled: true

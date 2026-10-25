@@ -16,10 +16,13 @@ spring:
         enabled: true
       stat-view-servlet:
         enabled: true
-        allow: # 设置白名单，不填则允许所有访问
+        # 🔴 allow 留空 = 允许所有访问。dev 通常是内网共享机器，不设白名单等于把已执行 SQL、
+        #    JDBC URL 与全部接口路径开放给能连到它的所有人。默认只放通回环，
+        #    要从自己工位看就设 DRUID_STAT_VIEW_ALLOW，并同时给 login-password。
+        allow: ${DRUID_STAT_VIEW_ALLOW:127.0.0.1} # 设置白名单，不填则允许所有访问
         url-pattern: /druid/*
-        login-username: # 控制台管理用户名和密码
-        login-password:
+        login-username: ${DRUID_STAT_VIEW_USERNAME:} # 控制台管理用户名和密码
+        login-password: ${DRUID_STAT_VIEW_PASSWORD:}
       filter:
         stat:
           enabled: true
