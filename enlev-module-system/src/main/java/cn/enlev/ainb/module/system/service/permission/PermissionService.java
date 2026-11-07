@@ -36,7 +36,24 @@ public interface PermissionService {
     // ========== 角色-菜单的相关方法  ==========
 
     /**
-     * 设置角色菜单
+     * 设置角色菜单（<b>只写 {@code system_role_menu}</b>）
+     *
+     * <p>🔴 单独调用它<b>不会</b>让权限生效：{@code grant-enabled=true} 时鉴权与菜单渲染
+     * 读的都是 {@code sys_grant}。保留它是为了 {@code grant-enabled=false} 的回退路径
+     * 仍然有数据可写，不是为了「简单场景可以只调它」。
+     *
+     * <p>现有的两类调用方各自补了后半句，口径不同、<b>不能互换</b>：
+     * <ul>
+     *   <li>{@code TenantServiceImpl#createRole} / {@code #updateTenantRoleMenu} 里的
+     *       <b>租户管理员</b>那一支：套餐就是权威，所以紧跟
+     *       {@link #assignRoleMenuGrants}（全量对齐）</li>
+     *   <li>{@code #updateTenantRoleMenu} 里的<b>其他角色</b>那一支：套餐只能收窄，
+     *       所以跟的是 {@link #retainRoleMenuGrants}（只删不加）</li>
+     * </ul>
+     *
+     * <p>⚠️ {@code PermissionController#assignRoleMenu}（移动端「角色详情 → 菜单权限」）
+     * 至今<b>没有</b>后半句，是已知缺陷；也别照着上面任一条补 ——
+     * 理由与正确修法见那个 Controller 方法体里的注释。
      *
      * @param roleId  角色编号
      * @param menuIds 菜单编号集合

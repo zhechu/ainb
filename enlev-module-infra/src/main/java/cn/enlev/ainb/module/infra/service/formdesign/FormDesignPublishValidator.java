@@ -37,7 +37,6 @@ import cn.enlev.ainb.module.infra.framework.formdesign.core.system.SystemValueGu
 import cn.enlev.ainb.module.infra.enums.formdesign.AutoFillModeEnum;
 import cn.enlev.ainb.module.infra.dal.mysql.formdesign.FormDesignMapper;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.logic.FormLogicGuard;
-import cn.enlev.ainb.module.infra.framework.formdesign.core.logic.LogicEnums;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.logic.LogicRule;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.logic.LogicRuleCycleDetector;
 import cn.enlev.ainb.module.infra.framework.formdesign.core.validation.CrossFieldRule;
@@ -828,7 +827,7 @@ public class FormDesignPublishValidator {
                     ? collectSubTableColumns(formDesign.getFormFields(), rule.getRowScope())
                     : mainFields;
             Set<String> referenced = new LinkedHashSet<>();
-            collectConditionFields(rule.getWhen(), referenced);
+            LogicRule.collectReferencedFields(rule.getWhen(), referenced);
             for (LogicRule.Action action : rule.getThenOrEmpty()) {
                 if (action != null && StrUtil.isNotBlank(action.getTarget())) {
                     referenced.add(action.getTarget());
@@ -975,8 +974,11 @@ public class FormDesignPublishValidator {
                 throw exception(FORM_DESIGN_VALIDATE_RULE_INCOMPLETE, ruleLabel);
             }
             Set<String> referenced = new LinkedHashSet<>();
-            collectConditionFields(rule.getWhen(), referenced);
-            collectConditionFields(rule.getMust(), referenced);
+            // 🔴 右值也要收：valueType=FIELD 时它是另一个字段名，
+            //    而「结束日期 ≥ 开始日期」正是把开始日期写在右值上 —— 只查左值等于漏掉一半。
+            //    递归实现放在 LogicRule 上，与启凌智估的扩展字段校验共用一份
+            LogicRule.collectReferencedFields(rule.getWhen(), referenced);
+            LogicRule.collectReferencedFields(rule.getMust(), referenced);
             for (String field : referenced) {
                 if (!knownFields.contains(field)) {
                     throw exception(FORM_DESIGN_VALIDATE_RULE_FIELD_NOT_EXISTS, ruleLabel, field);
@@ -996,34 +998,6 @@ public class FormDesignPublishValidator {
     void validateLinkUrls(FormDesignDO formDesign) {
         for (LinkUrlGuard.UnsafeLink unsafe : LinkUrlGuard.findUnsafeLinks(formDesign.getFormFields())) {
             throw exception(FORM_DESIGN_LINK_URL_UNSAFE, unsafe.getTitle(), unsafe.getUrl());
-        }
-    }
-
-    /**
-     * 递归收集条件树里引用的字段
-     *
-     * 右值也要收：{@code valueType=FIELD} 时它是另一个字段名，
-     * 而「结束日期 ≥ 开始日期」正是把开始日期写在右值上 —— 只查左值等于漏掉了一半。
-     */
-    private void collectConditionFields(LogicRule.ConditionGroup group, Set<String> result) {
-        if (group == null) {
-            return;
-        }
-        for (LogicRule.ConditionNode node : group.getItemsOrEmpty()) {
-            if (node == null) {
-                continue;
-            }
-            if (node.isGroup()) {
-                collectConditionFields(node.asGroup(), result);
-                continue;
-            }
-            if (StrUtil.isNotBlank(node.getField())) {
-                result.add(node.getField());
-            }
-            if (node.getValueTypeOrDefault() == LogicEnums.ValueType.FIELD
-                    && node.getValue() instanceof String refField && StrUtil.isNotBlank(refField)) {
-                result.add(refField);
-            }
         }
     }
 
@@ -1554,8 +1528,9 @@ public class FormDesignPublishValidator {
                 // 表单照样发布成功，运行时既渲染不出来也存不进库，而且全程不报错 ——
                 // 正是本子系统最难反查的那类「配了但没生效」。
                 //
-                // 新控件没登记进契约，本身就是该修的缺陷（有 WidgetContractRegistryTest 与
-                // form-widget-contract-sync 两道一致性测试守着），不该靠放宽发布校验来兜。
+                // 新控件没登记进契约，本身就是该修的缺陷（后端 WidgetContractRegistryTest 守
+                // 规范副本自身合法，前端 FormWidgets/contracts/contractSync.spec.ts 守两份副本一致），
+                // 不该靠放宽发布校验来兜。
                 throw exception(FORM_DESIGN_WIDGET_UNKNOWN, type);
             }
             if (!contract.isSupported()) {

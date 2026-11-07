@@ -163,7 +163,7 @@ public class AgentExecutionContextTest {
     }
 
     @Test
-    @DisplayName("🔴 异常类型不能被改写 —— TenantUtils.execute(Callable) 会包成 RuntimeException，本类刻意不用它")
+    @DisplayName("🔴 异常类型不能被改写——租户与登录用户是在同一个 try 里换的，中间不许插一层包装")
     void testExceptionTypePreserved() {
         AgentExecutionContext ctx = buildContext(7L, 66L);
         // ServiceException 若被包装，全局异常处理器就认不出来，

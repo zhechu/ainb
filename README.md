@@ -163,7 +163,7 @@ Java 后端单体，根 pom 聚合 **8 个一级模块**（`enlev-framework` 下
 | ★   | **取号管理** | 业务单据编号生成，重置周期与并发安全，带模拟取号测试与出号日志 |
 |     | 代码生成器 | 106 个 `.vm` 模板，一键生成 Java / Vue / SQL / 接口文档，支持单表、树表、主子表 |
 |     | 访问日志 / 错误日志 | API 访问与异常记录，可按结果码过滤 |
-|     | 监控中心 | MySQL（Druid）、Redis、Java（Spring Boot Admin）三块监控 |
+|     | 监控中心 | MySQL（Druid）、Redis 两块可用；**Java（Spring Boot Admin）当前不可用** —— SBA 的两个 starter 都是 `<optional>`，没进 jar，「Java 监控」页的 iframe 里是一段 401 JSON。判据见 `AdminServerConfiguration` 的类注释与[部署](#部署)那张表 |
 
 ### 在线开发（低代码）★
 
@@ -304,7 +304,7 @@ done
 
 6 个脚本**都做了幂等处理**（建表用 `IF NOT EXISTS`、加列用 `information_schema` 判重、种子与菜单行开头按语义键清既有行再按显式 id 重插），可重复执行。但其中两个「幂等」是靠**先删后插**实现的，重跑有副作用，脚本头部都写了：`-seed.sql` 会覆盖后台对 app 导航树的人工编辑，`-nav-node-menu.sql` 会清掉指向旧 `sys_resource` 行的 `sys_grant` 授权 —— **只在首次迁移 / 刻意重置时跑**。
 
-🔴 **跑完增量脚本必须重启后端**：`sys_resource` 的祖先链有进程级缓存且无 TTL（`GrantDecisionService#resourceChainCache`），`menu-manage-split-web-app.sql` 改了资源 9000100036 的 `path` / `menu_id`，不重启则非超管的授权判定仍按旧链走。`system_menu` 侧只有 Redis 短 TTL 缓存，不受影响。
+🔴 **直接改库的增量脚本跑完，权限最多等 5 分钟才生效，不再需要重启后端**（K1 修的）：`sys_resource` 的祖先链有进程级缓存 `GrantDecisionService#resourceChainCache`，它现在带 **5 分钟 TTL**；走 Service 的写方法（Web「Web菜单」页）还会经 Redis pub/sub 广播驱逐**所有实例**，立即生效。绕开 Service 直接 `UPDATE` 库则触发不了广播，只能等 TTL 过期 —— 表现是「非超管的授权判定仍按旧链走，而超管一切正常」（超管那条路压根不查这个缓存），很容易被误判成脚本没跑对。`system_menu` 侧只有 Redis 短 TTL 缓存，不受影响。
 
 导航树种子（`*-nav-node-seed.sql`）灌的是**移动端**的导航节点（裁剪后 4 分组 / 14 子分组 / 64 项），Web 端菜单不读它；不跑的话移动端工作台是空的，Web 端不受影响。
 
@@ -320,6 +320,8 @@ done
 | `spring.datasource.dynamic.datasource.master.url` | `jdbc:mysql://127.0.0.1:3306/ainb-professional-init?...` |
 | `spring.datasource.dynamic.datasource.slave` | `lazy: true`，不连也不报错 |
 | `spring.data.redis` | `127.0.0.1:6379` / `database: 0`，`password` 行是注释掉的 |
+| `management.server.port` | **未设置**（actuator 与业务同在 48080）。🔴 只有 prod 拆出了 48081，见[部署](#部署)那张表 |
+| `management.endpoints.web.exposure.include` | `'*'`。local **刻意保留**全开（要靠 `/actuator/env` 查「到底哪份配置生效了」），dev / prod 已收成 `health,info`。⚠️ 代价：服务默认监听 `0.0.0.0`，局域网内其他机器能拿到你本机的 `/actuator/heapdump`。公共开发机上请收窄，或给 `server.address` 绑 `127.0.0.1` |
 
 local profile 另外关掉了图片验证码（`enlev.captcha.enable: false`）与访问日志（`enlev.access-log.enable: false`），并设 `demo: false`。`root/123456` 是**本地演示库**的口令，不要照抄到生产。
 
@@ -345,9 +347,17 @@ mvn -pl enlev-server -am -DskipTests spring-boot:run
 
 ### Docker
 
-`script/docker/docker-compose.yml` 定义了四个服务：`mysql:8`、`redis:6-alpine`、`enlev-server`（后端）、`enlev-admin`（前端），配合 `docker.env` 与 `script/docker/Docker-HOWTO.md` 使用；`enlev-server/Dockerfile` 基于 `eclipse-temurin:21-jre`，暴露 48080，`JAVA_OPTS` 可用 `-e` 覆盖。
+> 🔴 **`script/docker/` 下的 compose 方案当前无法运行**，`Docker-HOWTO.md` 开头已逐条记明坏在哪（缺前端镜像目录、SQL dump 路径不对、`SPRING_PROFILES_ACTIVE` 还写着 `local`、数据源口令以命令行明文传入）。它被**保留**而不是删掉，是因为 `docker.env` 里那份变量清单是后续容器化的现成素材。要部署请走上面的 `script/shell/start.sh`。
+
+`script/docker/docker-compose.yml` 定义了四个服务：`mysql:8`、`redis:6-alpine`、`enlev-server`（后端）、`enlev-admin`（前端），配合 `docker.env` 与 `script/docker/Docker-HOWTO.md` 使用；`enlev-server/Dockerfile` 基于 `eclipse-temurin:17-jre`，`EXPOSE 48080`（业务）与 `48081`（管理端点），`JAVA_OPTS` 可用 `-e` 覆盖。
+
+🔴 **基镜像必须与 `pom.xml` 的 `<java.version>` 同版本**（当前 17，字节码 major 61）。原先写的是 `21-jre`：21 能跑 17 的字节码，但 21 的模块封装更严，Flowable / MyBatis / Kryo 这类靠反射进 JDK 内部的东西，在 17 上过的代码到 21 上可能抛 `InaccessibleObjectException` —— 那是个只在容器里复现、本地怎么跑都好的故障。
+
+⚠️ `EXPOSE` **只是声明，不做端口映射**：48081 到底通不通由 `docker run -p` 或 compose 的 `ports` 决定。管理端点按设计不对公网开放，所以**不写** `48081:48081` 才是正确姿势，健康检查从容器网络内部打（且**判据必须是响应体里的 `"status":"UP"`**，不是 HTTP 状态码 —— 本应用对所有错误都返回 200）。
 
 🔴 `Docker-HOWTO.md` 里提到的 `script/docker/ainb-ui-admin/`（含 `nginx.conf`）**在仓库中不存在**，前端镜像需要自己补 Dockerfile 与 nginx 配置。这套脚本的定位是「快速体验依赖关系」，不是可直接照抄的生产部署链。
+
+⚠️ 真要容器化，`docker stop` 默认只给 **10 秒**再 SIGKILL，而 `server.shutdown: graceful` 配的是 30 秒 —— 必须同时把 `stop_grace_period`（k8s 是 `terminationGracePeriodSeconds`）调到 30 秒以上，否则优雅停机是白配的。
 
 ---
 
@@ -483,7 +493,9 @@ mvn -pl enlev-server -am -DskipTests spring-boot:run
 
 **内置知识库**：AI 助手有一个「平台产品手册（AI 助手内置）」知识库，语料是手册仓库的 markdown 源（`xpy-blog/docs/{guide,develop}`，不抓线上 HTML —— 抓回来要过 Tika，抽出的是纯文本、丢标题层级，切分质量明显更差）。`enlev.agent.doc.root-path` **必须显式配置**：留空则同步接口直接报错（`AGENT_DOC_ROOT_PATH_MISSING`），配的不是目录则报 `AGENT_DOC_ROOT_PATH_INVALID`；正确值是手册仓库的 `docs` 目录，本机是 `C:/code/xpy-blog/docs`。`base-url` 默认 `https://doc.enlev.cn`，用于把相对路径映射成可点链接。同步走诊断端点 `POST /doc-sync`，配 `doc-sync-plan` / `doc-sync-status` / `doc-sync-verify` 三个查询端点，**刻意不做定时 job**（语料只随版本变）。
 
-> 🔴 **三个 profile 现在把 `root-path` 配成了 `/`**（`application-{local,dev,prod}.yaml` 的 `enlev.agent.doc.root-path`）。这个值能通过校验 —— `/` 确实是个目录（Windows 下解析成当前盘根）—— 但 `/guide`、`/develop` 都不存在，于是 `planSync` 对每个子目录各记一条「子目录不存在，已跳过」warning、最终扫出 **0 篇**。接口返回 200、计数全 0，看着像「跑成功了、只是暂时没文档」，正是 `AgentDocProperties` 类注释里点名要消灭的那种「配了但不生效」形状，只是这次至少有 warning 可查。部署机的语料路径因环境而异，不宜写死进仓库，因此这里只记明现状、不改配置。
+> 🔴 **换路径请给环境变量 `AGENT_DOC_ROOT_PATH`，不要改 yaml。** 三个 profile 里这一项现在都是占位符形式（提交 `8e21744861`）：`local` 是 `${AGENT_DOC_ROOT_PATH:C:/code/xpy-blog/docs}`（带本机开发用的默认值），`dev` / `prod` 是 `${AGENT_DOC_ROOT_PATH:}`（**默认留空**）。部署机的语料路径因环境而异，写死进仓库就是把「部署到哪」变成「必须提交代码才能改」的东西；而默认留空的取向是：宁可第一次调同步接口就抛 `AGENT_DOC_ROOT_PATH_MISSING`，也不要像早先那样默默填 `/` —— `/` 确实是个目录、能过校验（Windows 下解析成当前盘根），但 `/guide`、`/develop` 都不存在，于是扫出 **0 篇**、接口照样返回 200，看着像「跑成功了、只是暂时没文档」。
+>
+> ⚠️ **扫出 0 篇现在毁不掉数据了**（提交 `4093e19c7d`）：`doSync` 开头有一道硬守卫，扫到 0 篇即中止，连知识库都不建。在那之前，REMOVED 差集（「库里的文档名 − 本次扫到的文档名」）的右项是空集时，左项会**整个**变成待删清单 —— 点一次 `doc-sync` 就能把库里那 115 篇连同段落与向量删空，而向量库写入不在事务里，删掉补不回来。同理，配置的子目录只要有缺失（`doc-sync-plan` 的 `skippedDirectoryCount` > 0），本次扫描就是不完整的，差集里会混进「其实还在、只是没扫到」的文档。
 
 ### AI 域（`enlev-module-ai`）
 
@@ -514,7 +526,7 @@ Flowable 8，`database-schema-update: true`、`history-level: audit`、`check-pr
 
 3. **判断某功能是上游自带还是本项目定制**，看 [内置功能](#-内置功能) 的 ★ 标记与「核心能力详解」一节，不要凭记忆下结论。
 
-4. **`ainb` 与 `ainb-ui-admin-vue3` 都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。产品手册与开发手册在独立的手册仓库 `xpy-blog`（`docs/{guide,develop}`），通过 `enlev.agent.doc.root-path` 指过去。移动端仓库里那个 `ainb-ui-admin-uniapp/docs/` 是 **unibest 骨架自带的上游文档站**（`base/`、`advanced/`、`merge/`、`other/`），讲的是模板工程本身怎么用，**不是**本平台手册，也没有 `guide` / `develop` 两个子目录 —— 别把它当语料指过去。
+4. **`ainb` 与 `ainb-ui-admin-vue3` 都没有 `docs/` 目录**，代码注释里引用的 `docs/*.md` 已不存在，别去找。产品手册与开发手册在独立的手册仓库 `xpy-blog`（`docs/{guide,develop}`），通过环境变量 `AGENT_DOC_ROOT_PATH`（绑定到 `enlev.agent.doc.root-path`）指过去。移动端仓库里那个 `ainb-ui-admin-uniapp/docs/` 是 **unibest 骨架自带的上游文档站**（`base/`、`advanced/`、`merge/`、`other/`），讲的是模板工程本身怎么用，**不是**本平台手册，也没有 `guide` / `develop` 两个子目录 —— 别把它当语料指过去（指过去的表现是扫出 0 篇，不是报错）。
 
 5. **提交信息格式**（非标准，照抄）：`type（范围）：中文描述`，用**全角括号与全角冒号**。type 取 `feat` / `fix` / `refactor` / `chore` / `docs`，范围用中文（如 `系统`、`平台`、`表单`）。
 
@@ -556,23 +568,36 @@ JUnit 5 + surefire 3.5.3。四个基类在 `enlev-framework/enlev-spring-boot-st
 
 ### 部署
 
+**唯一受支持的形态是 L0：裸机 `java -jar` + 环境变量。** 用 `script/shell/start.sh`，它会先做启动前检查（Java 版本、jar 是否存在、必填口令是否配齐），再 `exec java` 前台启动：
+
 ```bash
-java -jar enlev-server/target/enlev-server.jar --spring.profiles.active=prod
+script/shell/start.sh --print-env     # 先看完整的环境变量清单与「不设会怎样」
+script/shell/start.sh --check         # 只跑检查，不启动
+MYSQL_PASSWORD=... REDIS_PASSWORD=... script/shell/start.sh
 ```
 
-🔴 **`application.yaml` 里 `spring.profiles.active` 硬编码 `local`**，忘传参数就会去连 `127.0.0.1` 的库。`application-prod.yaml` 目前是 local 的近似复制品，上线前**逐项**过这张表：
+🔴 这个脚本**刻意前台运行、并用 `exec` 启动 java**：`exec` 让 JVM 顶替掉 shell 进程本身，于是 systemd / docker / `kill` 发来的 SIGTERM 直接落到 JVM 上，`server.shutdown: graceful` 才有机会生效。写成 `java ... &` 再 `wait` 的话，SIGTERM 只打到 shell，而 shell 默认不把信号转给子进程，JVM 等到的是宽限期后的 SIGKILL —— 优雅停机就成了白配的。要后台跑请从**外面**包（systemd `Restart=always`、`nohup ... &`、`docker run -d`）。Jenkins 那套「备份 + 后台启动 + 健康检查」走同目录的 `deploy.sh`。
+
+> `script/docker/` 下的 compose 方案**当前无法运行**，已在 `Docker-HOWTO.md` 里逐条记明坏在哪，留作后续容器化（I6）的素材，别照它部署。
+
+🔴 **`application.yaml` 里 `spring.profiles.active` 硬编码 `local`**，忘传参数就会去连 `127.0.0.1` 的库。上线前**逐项**过这张表（口令类的值一律走环境变量，那三份 yaml 是入库的）：
 
 | 配置项 | 当前 prod 的值 | 必须做什么 |
 | --- | --- | --- |
-| `spring.datasource...master.url` / `username` / `password` | `127.0.0.1:3306/ruoyi-vue-pro`，`root` / `123456` | 换成真实库与账号。⚠️ 只有 prod 还留着上游库名，local / dev 已指向 `ainb-professional-init`，别照抄 prod 的 url |
-| `spring.data.redis` | `127.0.0.1:6379`，`password` 注释掉 | 换地址并**打开密码** |
-| `spring.datasource.druid.stat-view-servlet` | `enabled: true`、`allow` 空（放行所有 IP）、`login-username` / `login-password` **均为空** | 🔴 无口令且对所有 IP 开放的 Druid 控制台。要么关掉，要么配 `allow` 白名单 + 口令 |
+| `spring.datasource...master` / `slave` | `url` = `${MYSQL_URL:...127.0.0.1:3306/ainb-professional-init}`，`username` = `${MYSQL_USERNAME:root}`，`password` = `${MYSQL_PASSWORD}`（**无默认值**） | 给 `MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD`。🔴 口令漏配**必须**启动即失败，这是刻意的：静默连上一个错的库比启动失败危险得多。⚠️ 但这件事**不是 Spring 白送的**——`@ConfigurationProperties` 走 `Binder`，而 `Binder` 的占位符解析是**宽松**的：解析不出来不报错，而是把字面量 `${MYSQL_PASSWORD}` 当口令发给 MySQL，报出来的是 `Access denied for user 'root'@'localhost' (using password: YES)`，排查方向会整个跑到 MySQL 授权上去。真正让它响亮失败的是 `enlev-server` 里的 `RequiredConfigEnvironmentPostProcessor`（在 Bean 创建之前主动 `getProperty` 一次，那走的是严格解析），`start.sh --check` 是它的前置。**以后再加无默认值的占位符，要同步加进那个校验器的 `REQUIRED` 列表。**⚠️ `slave` 是「模拟从库」，**刻意与主库共用同一组环境变量**，别以为是漏改 |
+| `spring.data.redis` | `host` / `port` / `database` = `${REDIS_HOST:127.0.0.1}` / `${REDIS_PORT:6379}` / `${REDIS_DATABASE:0}`，`password` = `${REDIS_PASSWORD}`（**无默认值**） | 给 `REDIS_PASSWORD`。内网确实没设口令的 Redis，就显式给 `REDIS_PASSWORD=`（空值）—— 那是个有意识的决定，而不是「忘了配」 |
+| `spring.datasource.druid.stat-view-servlet` | `enabled: ${DRUID_STAT_VIEW_ENABLED:false}`、`allow: ${DRUID_STAT_VIEW_ALLOW:}`、口令走 `${DRUID_STAT_VIEW_USERNAME:}` / `${DRUID_STAT_VIEW_PASSWORD:}` | 默认**关闭**，通常什么都不用做。🔴 要开就必须同时给口令与 `allow` 白名单（`start.sh --check` 会拦「开了但没口令」）。另：它的防护**只在 yaml 里，不在 Spring Security 里** —— `enlev-module-infra` 的 `SecurityConfiguration` 那句 `/druid/**` permitAll 是必须的，Druid 的 `StatViewServlet` 自带登录页，被 Security 拦掉就再也进不去了 |
+| ~~`spring.boot.admin.*`~~ | **已删除**（连同 `ADMIN_SERVER_PASSWORD`） | 🔴 这一整块配置**从来没有生效过**，而本表原先还写着「`/admin` 由 `@Order(1)` 的 SecurityFilterChain 保护」—— 那是错的。SBA 的两个 starter 都是 `<optional>true</optional>`（server 在 `enlev-module-infra/pom.xml`，client 在 `enlev-spring-boot-starter-monitor/pom.xml`），而 **optional 依赖不传递**，所以两个都没进 `enlev-server.jar`（`unzip -l target/enlev-server.jar \| grep -i codecentric` 为空）。于是 `AdminServerConfiguration` 的 `@ConditionalOnClass(...AdminServerProperties)` 为假，那条 `@Order(1)` 的链**从未被注册**；`/admin/**` 落回主 token 链，实测一律 `{"code":401,"msg":"账号未登录"}`，带 Basic 口令也一样，没有登录页可进。留着这块配置等于让运维去配一个不存在的监控台的口令。真要启用：两个 starter 去掉 `<optional>`，把配置加回来并重新给 `ADMIN_SERVER_PASSWORD` 一个无默认值的占位符（同步加回 `RequiredConfigEnvironmentPostProcessor.REQUIRED` 与 `start.sh` 的 `MANDATORY_PROD`），并且**单独走一遍安全评审** —— 那是在业务端口 48080 上开一个从未运行过的鉴权 UI，进去能看实例列表、在线改日志级别、抓线程与堆快照 |
+| `management.server.port` / `endpoints...exposure.include` | `48081`；`health,info` | 🔴 管理端点单独占一个端口，换端口之后 Spring Boot 会起独立的管理上下文，主端口那套 Security 过滤器链压根不覆盖它 —— 于是 48081 可以只在内网开放，由防火墙或 docker 的端口映射（不写 `48081:48081` 就等于没暴露）来兜。⚠️ **健康检查要打 48081**，`script/shell/{start,deploy}.sh` 已同步。原先 `include` 是 `'*'`，那等于把 `/actuator/env`（全部生效配置）和 `/actuator/heapdump`（整个堆的快照：token、口令、身份证号、报告正文全在里面）开到公网。🔴 **`prometheus` 已从 `include` 里去掉**：`micrometer-registry-prometheus` 在 monitor starter 里是 `<optional>true</optional>`，没进 jar，列在那里只会拿到 `{"code":404,"msg":"请求地址不存在:actuator/prometheus"}` —— 而 HTTP 状态码仍是 200（见下面那条 🔴）。要开指标抓取得两步一起做：`enlev-server/pom.xml` 显式声明该依赖，再把 `prometheus` 加回 `include` |
+| 🔴 **所有错误都返回 HTTP 200** | 真实错误码在响应体的 `code` 字段里 | 这是上游 yudao 的约定，前端 axios 拦截器依赖它，**不要改**。后果是**任何基于状态码的探活都是废的**：`curl -w %{http_code}` 打一个完全不存在的路径也返回 200。`deploy.sh` 的健康检查原先正是这么写的，已改成断言响应体里的 `"status":"UP"`（`DOWN` / `OUT_OF_SERVICE` 都不算通过）。写新的探活脚本请照它 |
+| `server.shutdown` / `spring.lifecycle.timeout-per-shutdown-phase` | `graceful` / `30s`（在公共的 `application.yaml` 里） | ⚠️ `docker stop` 与 k8s 默认只给 **10 秒**再 SIGKILL，比这里的 30 秒短：真要让 30 秒生效，得同时把 `stop_grace_period`（或 `terminationGracePeriodSeconds`）调到 30 秒以上。另：`@Async` 与 Quartz 各有各的开关，不受这两项管 |
+| `logging` | prod **只写 stdout**，不建 FILE appender | 想要滚动日志文件就显式加 `filelog`：`PROFILES_ACTIVE=prod,filelog`（或 `LOGGING_FILE_NAME` 指路径）。🔴 直接 `nohup` 前台跑而不加 `filelog`，stdout 会被无上限地攒进 `nohup.out`。判据见 `enlev-server/src/main/resources/logback-spring.xml` |
 | `enlev.security.mock-enable` | `false` | **必须保持 `false`**（见「确认配置」的 🔴 说明） |
 | `enlev.captcha.enable` | `false`（注释还写着「本地环境」） | 生产按需打开，同时注意前端 `.env.prod` 的 `VITE_APP_CAPTCHA_ENABLE` |
-| `enlev.pay.*-notify-url` | 上游演示用的 `yutou.mynatapp.cc` | 换成自己的回调域名 |
 | `enlev.web.admin-ui.url` | 继承 `application.yaml` 的 `http://dashboard.enlev.cn` | 换成实际后台地址 |
-| `enlev.agent.doc.root-path` | `/`（local / dev / prod 三份都一样） | 🔴 这个值等于没配：`/guide`、`/develop` 不存在，同步扫出 0 篇、只在 `doc-sync-plan` 的 warning 里说。改成部署机上手册仓库的 `docs` 目录再跑 `doc-sync`，详见[核心能力详解](#-核心能力详解)的 Agent 一节 |
+| `enlev.agent.doc.root-path` | `${AGENT_DOC_ROOT_PATH:}`（**默认留空**；`local` 才带 `C:/code/xpy-blog/docs`） | 🔴 **给环境变量，别改 yaml。** 不设不影响启动，但第一次调用语料同步接口会抛 `AGENT_DOC_ROOT_PATH_MISSING`。详见[核心能力详解](#-核心能力详解)的 Agent 一节 |
 | `server.port` | `48080`（每个 profile 各写一份） | 按需调整，并同步前端反代 |
+| ~~`enlev.pay.*-notify-url`~~ | **已删除** | 支付模块在提交 `12347efcd1` 里整体删掉了，全仓没有任何 `@ConfigurationProperties(prefix = "enlev.pay")`，也没有一处 Java 引用 `notify-url` —— 那三行（指向上游演示域名 `yutou.mynatapp.cc`）是**没有绑定类的死配置**，留着只会让人以为要去配一个不存在的回调 |
 
 前端生产包发的是**同源相对路径** `/admin-api/...`，所以 nginx 必须把 `/admin-api/` 反代到后端：
 
@@ -637,9 +662,9 @@ location /admin-api/ {
 | 改了 `codegen/*.vm` 不生效 | 模板在 jar 内，必须重新 `mvn package` 并重启（见「工程约定」第 2 条） |
 | 新增表后单测报奇怪的建表错误 | 忘了补 H2 的 `create_tables.sql` / `clean.sql`（见「测试」） |
 | 页面一切正常但行级过滤没生效 | 权限资源没登记（`sys_resource`），这类失败**不报错**；去权限诊断页查 |
-| 改了 `sys_resource` 的 `path` / `menu_id`，权限判定还是按旧的走 | `GrantDecisionService#resourceChainCache` 是**进程级缓存、没有 TTL**，必须重启后端（`system_menu` 那层只有短 TTL 的 Redis 缓存，容易误以为「等一下就好」） |
+| 改了 `sys_resource` 的 `path` / `menu_id`，权限判定还是按旧的走 | `GrantDecisionService#resourceChainCache` 是**进程级缓存**，K1 之后它有 **5 分钟 TTL**、且 `ResourceServiceImpl` 的 5 个写方法会经 Redis 广播驱逐所有实例。所以：走 Web「Web菜单」页改 → 立即生效；直接改库 → 最多等 5 分钟（`system_menu` 那层只有短 TTL 的 Redis 缓存，容易误以为「等一下就好」） |
 | App菜单 页打不开 / `/system/nav-node/tree` 报表不存在 | 只导了全量 dump、没跑增量脚本。`ainb-professional-init.sql`（唯一能起完整服务的那份）**没有这张表**；开源版 `ainb-init.sql` 有建表但零条种子数据。见[初始化数据库](#初始化数据库) |
-| AI 助手答不出平台使用问题 | `enlev.agent.doc.root-path` 配的是 `/`（三个 profile 都是）：能过校验但扫出 0 篇，只在 `doc-sync-plan` 的 warning 里说。改成手册仓库的 `docs` 目录再跑 `doc-sync` |
+| AI 助手答不出平台使用问题 | 先看 `AGENT_DOC_ROOT_PATH`：`local` 的默认值是 `C:/code/xpy-blog/docs`，`dev` / `prod` **默认留空**，不设则第一次调同步接口就抛 `AGENT_DOC_ROOT_PATH_MISSING`。设了仍扫出 0 篇，就查 `doc-sync-plan` 的 `skippedDirectoryCount`（指向的目录下没有 `guide` / `develop` 子目录，例如误指到了移动端仓那个 unibest 自带的 `docs/`）。🔴 扫出 0 篇**不会**再毁数据，`doSync` 开头有硬守卫 |
 | `mvn clean` 卡住 | 正在运行的 jar 占着文件，先停进程 |
 | agent 里 Spring AI 版本变成 1.1.2 | 该模块 pom 的 `spring-ai-bom` 钉版被删了，那是刻意为之，别改 |
 | 用超管账号测不出任何权限问题 | 超管在决策引擎前就短路放行了，换 `docadmin` / `docsales` / `salesman01` |

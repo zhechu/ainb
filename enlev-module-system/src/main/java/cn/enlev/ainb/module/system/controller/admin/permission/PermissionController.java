@@ -46,6 +46,24 @@ public class PermissionController {
         tenantService.handleTenantMenu(menuIds -> reqVO.getMenuIds().removeIf(menuId -> !CollUtil.contains(menuIds, menuId)));
 
         // 执行菜单的分配
+        //
+        // 🔴 已知缺陷（未修，别顺手补一句 assignRoleMenuGrants 就完事）：
+        //    本方法只写 system_role_menu，而 grant-enabled=true 下参与鉴权的是 sys_grant，
+        //    所以这个端点【保存成功但不生效】—— 移动端「角色详情 → 菜单权限」
+        //    （pages-system/role/detail）走的就是它，勾完保存返回 200、
+        //    重进页面勾选还在（读的也是旧表），角色登录后菜单一个都没有。
+        //
+        //    补上 assignRoleMenuGrants 会让它【生效】，但同时引入一个更坏的后果：
+        //    那是全量对齐（多的删、少的补），而本端点的初始勾选来自【旧表】，
+        //    看不见 Web 授权页（/system/grant/create）配出来的那些行 ——
+        //    它们是 ALLOW + context_resource_id IS NULL，正好落在
+        //    selectListPackageStyleByRole 的口径里，于是会被当成「超出目标集合」删掉。
+        //    即「从移动端保存一次，把 Web 授权页配的权限抹了」，同样不报错。
+        //
+        //    要修就得读写两侧一起修：先让 list-role-menus 在 grant-enabled 下
+        //    从 sys_grant 反推出这个角色真正持有的菜单（口径见 AuthController#getPermissionInfo
+        //    那两处分叉注释），写侧才有资格做全量对齐。
+        //    这是权限子系统的一次改造，不属于启凌智估 MVP，已单独记录待用户定夺。
         permissionService.assignRoleMenu(reqVO.getRoleId(), reqVO.getMenuIds());
         return success(true);
     }

@@ -264,11 +264,26 @@ public interface DataModelApi {
     class TableConstraintsRespDTO {
 
         /**
-         * 业务表名必须带的前缀，默认 {@code biz_}
+         * 业务表名必须带的前缀之一，默认 {@code [qlzg_app_, biz_]}
          *
          * ⚠️ 可配（{@code enlev.data-model.table-prefix}），所以不能写死在调用方。
+         * 🔴 是<b>清单</b>不是单值（V5 §5.9.1 F2）：命中任意一个即合法。
+         * 拿到的是 {@code DataModelProperties#resolveTablePrefixes()} 的结果 ——
+         * 已经做过逗号拆分与去重，与后端 {@code SqlSafeGuard.checkBusinessTablePrefix}
+         * 比对的是同一份，调用方不要再自己拆一次。
          */
-        private String tablePrefix;
+        private List<String> tablePrefixes;
+
+        /**
+         * 拿不准时该用的那一个前缀 = {@link #tablePrefixes} 的<b>第一项</b>
+         *
+         * <p>🔴 给 AI 的建议名必须<b>本身合法</b>（否则模型照做一遍、撞第二次错误、
+         * 又是一轮真实计费），但「合法」不止一个答案：清单里每一项都能拼出合法表名，
+         * 而它们的<b>后果</b>不同 —— {@code qlzg_app_} 那张表禁物理 DROP。
+         * 所以由平台指定一项，而不是让调用方 {@code get(0)}：
+         * 后者会让「第一项是通用前缀」这个约定只存在于某个调用方的代码里。
+         */
+        private String suggestedTablePrefix;
 
         /**
          * 标识符（表名、列名、索引名）的合法形态

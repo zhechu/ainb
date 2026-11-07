@@ -46,7 +46,7 @@ public class DataModelConventionGuardTest extends BaseMockitoUnitTest {
     void setUp() {
         // 显式设成默认值，避免依赖字段初始值
         dataModelProperties.setTablePrefixEnforced(true);
-        dataModelProperties.setTablePrefix("biz_");
+        dataModelProperties.setTablePrefix(List.of("biz_"));
         dataModelProperties.setSnakeCaseEnforced(true);
         dataModelProperties.setIndexPrefixEnforced(true);
         dataModelProperties.setMaxColumnCount(100);

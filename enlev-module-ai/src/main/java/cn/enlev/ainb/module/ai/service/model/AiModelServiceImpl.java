@@ -495,9 +495,11 @@ public class AiModelServiceImpl implements AiModelService {
                 try {
                     resultRef.set(probe.call());
                 } catch (Throwable ex) {
-                    // 🔴 自己接住，不用 TenantUtils.execute(Callable) 那一档：
-                    //    它会把异常包成 RuntimeException，于是「逐字带回厂商原文」
-                    //    就变成带回一句 java.lang.RuntimeException: ... 的包装壳
+                    // 🔴 在这儿接住，是因为要带回<b>结构化</b>结果：厂商原文要逐字进 errorMsg、
+                    //    还要按类型归进 failureReason。抛出去就会被压成一句 message，
+                    //    管理员看不出这是「apiKey 写错了」还是「厂商那边挂了」。
+                    //    ⚠️ 这条与 TenantUtils 无关 —— 它早就不再包装非受检异常了
+                    //    （见 TenantUtilsTest），别把「怕被套壳」这个旧理由抄回来
                     errorRef.set(ex);
                 }
             }));

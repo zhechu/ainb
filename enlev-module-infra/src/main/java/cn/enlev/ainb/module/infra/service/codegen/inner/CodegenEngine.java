@@ -10,6 +10,7 @@ import cn.hutool.extra.template.engine.velocity.VelocityEngine;
 import cn.hutool.system.SystemUtil;
 import cn.enlev.ainb.framework.apilog.core.annotation.ApiAccessLog;
 import cn.enlev.ainb.framework.apilog.core.enums.OperateTypeEnum;
+import cn.enlev.ainb.framework.common.exception.ErrorCode;
 import cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil;
 import cn.enlev.ainb.framework.common.pojo.CommonResult;
 import cn.enlev.ainb.framework.common.pojo.PageParam;
@@ -26,6 +27,7 @@ import cn.enlev.ainb.framework.excel.core.util.ExcelUtils;
 import cn.enlev.ainb.framework.mybatis.core.dataobject.BaseDO;
 import cn.enlev.ainb.framework.mybatis.core.mapper.BaseMapperX;
 import cn.enlev.ainb.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.enlev.ainb.framework.tenant.core.db.TenantBaseDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.codegen.CodegenColumnDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.codegen.CodegenTableDO;
 import cn.enlev.ainb.module.infra.enums.codegen.CodegenFrontTypeEnum;
@@ -353,11 +355,21 @@ public class CodegenEngine {
         // 全局 Java Bean
         globalBindingMap.put("CommonResultClassName", CommonResult.class.getName());
         globalBindingMap.put("PageResultClassName", PageResult.class.getName());
+        // 🔴 C1：errorcode.vm 要产出一个能编译的 Java 文件，就需要 ErrorCode 的全限定名。
+        //    与其余 17 个类名一样从 X.class.getName() 注入，模板里不写死包名。
+        globalBindingMap.put("ErrorCodeClassName", ErrorCode.class.getName());
         // VO 类，独有字段
         globalBindingMap.put("PageParamClassName", PageParam.class.getName());
         globalBindingMap.put("DictFormatClassName", DictFormat.class.getName());
         // DO 类，独有字段
         globalBindingMap.put("BaseDOClassName", BaseDO.class.getName());
+        // 🔴 C3：表里有 tenant_id 列时，DO 必须 extends TenantBaseDO 而不是 BaseDO。
+        //    不修不会运行时炸（MP 的 TenantLineInnerInterceptor 在 SQL 层补列），但 Java 侧
+        //    拿不到 tenantId —— 任何想在代码里读 getTenantId() 的逻辑都只会拿到 null，
+        //    而本仓已有 35 个 DO 走的是 TenantBaseDO，生成物与约定不一致。
+        //    判据（字段名）与继承类都从这里注入，模板里不写死字面量，改一处两边跟着走。
+        globalBindingMap.put("TenantBaseDOClassName", TenantBaseDO.class.getName());
+        globalBindingMap.put("tenantIdField", CodegenBuilder.TENANT_ID_FIELD);
         globalBindingMap.put("baseDOFields", CodegenBuilder.BASE_DO_FIELDS);
         globalBindingMap.put("QueryWrapperClassName", LambdaQueryWrapperX.class.getName());
         globalBindingMap.put("BaseMapperClassName", BaseMapperX.class.getName());

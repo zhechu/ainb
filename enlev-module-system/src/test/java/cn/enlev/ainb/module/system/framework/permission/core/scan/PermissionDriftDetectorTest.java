@@ -19,8 +19,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * {@link PermissionDriftDetector} 的单元测试类
  *
- * 重点：故意拼错权限串，验证漂移检测能发现并告警。
- * 这正是 v10 S2c 要求的「故意拼错权限串验证告警」。
+ * v10 S2c 要求「故意拼错权限串验证告警」。⚠️ 那条要求现在由
+ * {@link #testDetect_拼错的权限串_被约定式推导自动登记而不是报漂移} 承接，
+ * 而它断言的东西与最初写法<b>相反</b>：约定式推导会把拼错的串也建出承载行，
+ * 所以拼错不再表现为「鉴权永远返回 false」。理由写在那个方法里。
+ *
+ * <p>真漂移（承载行<b>建不出来</b>）那一支在 {@link PermissionDriftDetectorCreateFailureTest}，
+ * 它要让 {@code ResourceService#createResource} 抛异常，与本类的「真的往 H2 里写」互斥，
+ * 所以拆成两个上下文。
  *
  * @author 走进新时代
  */
@@ -50,31 +56,53 @@ public class PermissionDriftDetectorTest extends BaseDbUnitTest {
     }
 
     @Test
-    public void testDetect_故意拼错权限串_漂移告警() {
+    public void testDetect_拼错的权限串_被约定式推导自动登记而不是报漂移() {
         // 库里没有这个权限串——模拟开发者拼错了
         // 正确写法是 system:user:query，这里拼成了 system:user:queery（多一个 e）
         PermissionDriftDetector.DriftReport report = detector.detect(Set.of("system:user:queery"));
 
-        assertTrue(report.hasDrift(), "拼错的权限串在库里不存在，应该报漂移");
-        assertTrue(report.missing().contains("system:user:queery"),
-                "missing 集合里应该包含拼错的权限串");
+        // 🔴 这里以前断言的是 hasDrift() == true，而那条断言【已经不成立】，
+        //    它不成立恰恰是本次要修的东西：约定式推导在同一秒里就把 system:user:queery
+        //    的承载行建出来了，所以它的鉴权并不是「永远返回 false」—— 授权照授、@PreAuthorize 照过。
+        //    拼错的真实后果换了地方：库里多出一行谁也认不出的资源，
+        //    而等拼写修好之后，那一行会在下一次启动时落进 stale（陈旧·待查）
+        assertFalse(report.hasDrift(), "承载行已经建出来了，不该再断言「鉴权永远返回 false」");
+        assertTrue(report.newlyRegistered().contains("system:user:queery"),
+                "拼错的权限串应该落在「本次新登记」里——那一条会提示去补菜单与授权");
+        assertNotNull(findResource("system:user:queery"), "约定式推导应该把承载行建出来");
     }
 
     @Test
-    public void testDetect_多个权限串_只有部分漂移() {
+    public void testDetect_多个权限串_已有的与新登记的分开() {
         insertResource("system:user:query");
         insertResource("system:user");
         insertResource("system");
 
-        // 一个正确，一个不存在
+        // 一个库里早就有，一个是本次才出现的
         PermissionDriftDetector.DriftReport report = detector.detect(
                 Set.of("system:user:query", "system:user:create_typo"));
 
-        assertTrue(report.hasDrift());
-        assertFalse(report.missing().contains("system:user:query"),
-                "正确的权限串不应该出现在 missing 里");
-        assertTrue(report.missing().contains("system:user:create_typo"),
-                "拼错的权限串应该出现在 missing 里");
+        assertFalse(report.hasDrift());
+        assertFalse(report.newlyRegistered().contains("system:user:query"),
+                "库里早就有的权限串不是本次新登记的");
+        assertTrue(report.newlyRegistered().contains("system:user:create_typo"),
+                "本次才建出承载行的那个应该出现在「新登记」里");
+    }
+
+    @Test
+    public void testDetect_新登记只报一次_第二次启动不再报() {
+        // 🔴 「一次性」是这条 WARN 还值得读的前提。常驻就等于每次启动报同一批，
+        //    而一条永远不变的告警数字很快就没有人会再读 —— 与 stale 那边是同一个道理。
+        //    实测存量里 menu_id 为空的 ACTION 承载行有 16 行（ai 13 + qlzg 3），
+        //    所以这里刻意【不】做「扫全库找空 menu_id」那种常驻检查
+        detector.detect(Set.of("system:demo-feature:query"));
+
+        PermissionDriftDetector.DriftReport second = detector.detect(Set.of("system:demo-feature:query"));
+
+        assertTrue(second.newlyRegistered().isEmpty(),
+                "第二次启动时承载行已经在库里了，不该再报新登记");
+        assertTrue(second.missing().isEmpty());
+        assertFalse(second.hasDrift());
     }
 
     @Test

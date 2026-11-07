@@ -98,9 +98,11 @@ public class PermissionDriftDetector {
         Map<String, String> carrierOf = collapsedLocator.identityOfAll(codePermissions);
         Set<String> codeCarriers = new LinkedHashSet<>(carrierOf.values());
 
-        // 2. 漂移：代码里有、库里没有承载行的权限串
-        Set<String> missing = new LinkedHashSet<>(codeCarriers);
-        missing.removeAll(dbPermissions);
+        // 2. 【候选】漂移：代码里有、而这次运行开始时库里还没有承载行的权限串
+        //    ⚠️ 这一步只是候选，不是结论 —— 第 4 步的约定式推导马上会把它们绝大部分补建出来。
+        //    直接拿它去断言「鉴权永远返回 false」正是本类栽过的那个坑，见第 4 步后面那段注释
+        Set<String> absentBefore = new LinkedHashSet<>(codeCarriers);
+        absentBefore.removeAll(dbPermissions);
 
         // 3. 陈旧：库里有、代码里没有的 ACTION 类型权限串（目录层不检查——它们可以有代码不知道的节点）
         List<ResourceDO> staleRows = existing.stream()
@@ -116,13 +118,51 @@ public class PermissionDriftDetector {
         Set<String> datasetDriven = datasetDrivenStale(staleRows, existing);
 
         // 4. 约定式推导：把承载串按命名约定推导出完整树，创建缺失的节点
-        int created = syncTree(codeCarriers, dbPermissions);
+        Set<String> registered = syncTree(codeCarriers, dbPermissions);
 
-        DriftReport report = new DriftReport(missing, stale, datasetDriven, created);
+        // 🔴 漂移必须在推导【之后】重新算，否则这条 WARN 说的每一个字都是错的
+        //
+        // 早先的顺序是：第 2 步算出 missing → 第 4 步 syncTree 把这些行真的写进库 →
+        // 然后拿第 2 步那个【写库之前】的集合去打 WARN，断言它们「鉴权永远返回 false」。
+        // 实测（2026-11-03，新增 qlzg:review:config / qlzg:review:waive 两个 @PreAuthorize
+        // 之后的首次启动）同一份日志里并排躺着三件事：两条 INSERT 成功、
+        // 建完再查回来 458 行、以及一句「缺失 2 个：[qlzg:review:config, qlzg:review:waive]，
+        // 这些权限的鉴权永远返回 false，请检查！」。
+        //
+        // 代价不是「多一行日志」，而是这行 WARN 从此不可信：它在【每一个】新增权限点的
+        // 首次启动时都必然出现，而它断言的后果一次也没发生过 —— 承载行就在同一秒里建好了，
+        // 授权照授、@PreAuthorize 照过。与下面 datasetDrivenStale 那段讲的是同一件事：
+        // 一条恒假的告警会教会看日志的人跳过它，连带真正该看的那条一起跳过。
+        //
+        // 拆成两堆之后，两边的断言才都成立：
+        //   missing         推导也补不出来的（createResource 抛了异常），真的永远 false，值一条 WARN
+        //   newlyRegistered 本次刚建出承载行的，鉴权已经能工作，但承载行的 menu_id 是空的 ——
+        //                   判定侧 listAllowedMenuIdsInternal 一句 if (r.getMenuId() == null) continue;
+        //                   就把它挡在导航集合外，于是非超管的左侧菜单里永远没有这个入口，
+        //                   而全程 200 无异常。所以它同样要一条 WARN，只是话必须说对
+        //
+        // ⚠️ newlyRegistered 是【一次性】的：下一次启动那些行已经在 dbPermissions 里，
+        //    压根进不了 absentBefore，也就不会再报。刻意不做「扫全库找 menu_id 为空的承载行」
+        //    那种常驻检查 —— 实测存量 16 行（ai 13 + qlzg 3），常驻等于每次启动报同一批，
+        //    又变回上面刚刚修掉的那种永久噪声
+        Set<String> missing = new LinkedHashSet<>(absentBefore);
+        missing.removeAll(registered);
+        Set<String> newlyRegistered = new LinkedHashSet<>(absentBefore);
+        newlyRegistered.retainAll(registered);
+
+        DriftReport report = new DriftReport(missing, newlyRegistered, stale, datasetDriven,
+                registered.size());
         if (!missing.isEmpty()) {
             log.warn("[PermissionDriftDetector][漂移：代码里的权限点在 sys_resource 里找不到承载行，"
+                    + "约定式推导也没能建出来（建的时候抛了异常，具体原因见上面那条「创建资源节点失败」），"
                     + "这些权限的鉴权永远返回 false，请检查！缺失 {} 个：{}]",
                     missing.size(), missing);
+        }
+        if (!newlyRegistered.isEmpty()) {
+            log.warn("[PermissionDriftDetector][本次新登记 {} 个权限串：承载行已由约定式推导建好，"
+                    + "鉴权本身能工作；但它们的 menu_id 是空的，非超管的左侧菜单里不会有对应入口，"
+                    + "且不报错。请到「系统管理 → Web菜单」补页面菜单与按钮菜单（先页面后按钮）再授权：{}]",
+                    newlyRegistered.size(), newlyRegistered);
         }
         if (!datasetDriven.isEmpty()) {
             // 这一批不是缺陷，是扫描器的能力边界：它们由表单设计器 / 数据集同步在<b>运行时</b>生成，
@@ -148,7 +188,7 @@ public class PermissionDriftDetector {
                     + "属预期；剩下的才可能是已删功能。按模块分布：{}]",
                     unexplained.size(), countByModule(unexplained));
         }
-        log.info("[PermissionDriftDetector][约定式推导完成：新建 {} 个节点]", created);
+        log.info("[PermissionDriftDetector][约定式推导完成：新建 {} 个节点]", registered.size());
         return report;
     }
 
@@ -158,8 +198,12 @@ public class PermissionDriftDetector {
      * @param codeCarriers 代码里的权限串换算成「该由哪一行承载」之后的集合，
      *                     见 {@link CollapsedResourceLocator#identityOfAll}。
      *                     开关关闭时它就是代码里的原始串，本方法的行为与塌缩前逐字节一致
+     * @return 本次【成功建出来】的节点的权限串（含推导补出的目录节点，不只是叶子）。
+     *         刻意返回集合而不是条数：调用方要拿它与「建之前库里没有的那批」求交，
+     *         才分得清哪些是真漂移、哪些只是刚登记 —— 见 {@link #detect} 里那段注释。
+     *         建失败的那些不在里面，而「建失败」正是唯一还需要报 WARN 的情形
      */
-    private int syncTree(Set<String> codeCarriers, Set<String> dbPermissions) {
+    private Set<String> syncTree(Set<String> codeCarriers, Set<String> dbPermissions) {
         PermissionTreeDeriver deriver = new PermissionTreeDeriver();
         List<PermissionTreeDeriver.DerivedNode> nodes = deriver.derive(codeCarriers);
 
@@ -170,7 +214,7 @@ public class PermissionDriftDetector {
                 new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ResourceDO>()
                         .isNotNull(ResourceDO::getPermission)).forEach(r -> permissionToId.put(r.getPermission(), r.getId()));
 
-        int created = 0;
+        Set<String> created = new LinkedHashSet<>();
         // 按层序：先 MENU 后 ACTION，MENU 按字典序（短的先建，保证父先于子）
         List<PermissionTreeDeriver.DerivedNode> ordered = new ArrayList<>(nodes);
         ordered.sort(Comparator.comparing((PermissionTreeDeriver.DerivedNode n) ->
@@ -202,7 +246,7 @@ public class PermissionDriftDetector {
             try {
                 resourceService.createResource(resource);
                 permissionToId.put(node.getPermission(), resource.getId());
-                created++;
+                created.add(node.getPermission());
             } catch (Exception e) {
                 log.warn("[PermissionDriftDetector][创建资源节点失败，权限串={}，原因={}]",
                         node.getPermission(), e.getMessage());
@@ -418,10 +462,18 @@ public class PermissionDriftDetector {
      * 检测报告
      */
     public record DriftReport(
-            /** 代码里的权限点在 sys_resource 里找不到<b>承载行</b>（漂移，需要补登记）。
+            /** 代码里的权限点在 sys_resource 里找不到<b>承载行</b>，且本次约定式推导<b>也没能建出来</b>
+             *  （{@code createResource} 抛了异常）。这一批的鉴权确实永远返回 false，是唯一需要补登记的漂移。
              *  塌缩开启时这里是承载串（如 system:user）而不是代码里的原始串（system:user:query），
-             *  因为库里那一行的 permission 就是承载串 */
+             *  因为库里那一行的 permission 就是承载串。
+             *  🔴 别把它改回「推导之前的差集」：那样每个新增权限点的首次启动都会报一条恒假的漂移，
+             *  理由见 {@code #detect} 里「漂移必须在推导之后重新算」那段 */
             Set<String> missing,
+            /** 本次<b>刚建出承载行</b>的权限串，是「推导之前库里没有的那批」减去 {@link #missing}。
+             *  鉴权已经能工作，但承载行的 {@code menu_id} 是空的（推导手里只有权限串），
+             *  于是非超管的左侧菜单里不会有对应入口，且全程不报错。
+             *  这一批<b>下次启动就不会再出现</b>——那时它们已经在库里了 */
+            Set<String> newlyRegistered,
             /** sys_resource 里有但代码里没有（陈旧）。<b>含</b> {@link #datasetDrivenStale} 那批 */
             Set<String> stale,
             /** {@link #stale} 的子集：运行时生成的数据集资源，注解扫描器结构上扫不到，属预期。

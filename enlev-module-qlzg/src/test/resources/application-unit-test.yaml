@@ -1,0 +1,70 @@
+spring:
+  main:
+    lazy-initialization: true # 开启懒加载，加快速度
+    banner-mode: off # 单元测试，禁用 Banner
+    allow-bean-definition-overriding: true
+
+--- #################### 数据库相关配置 ####################
+
+spring:
+  datasource:
+    name: ainb-qlzg-unit-test
+    url: jdbc:h2:mem:testdb;MODE=MYSQL;DATABASE_TO_UPPER=false;NON_KEYWORDS=value;
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+    druid:
+      async-init: true
+      initial-size: 1
+  sql:
+    init:
+      schema-locations: classpath:/sql/create_tables.sql
+      encoding: UTF-8
+
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 16379 # 单元测试专用端口，与本地开发用的 6379 隔开
+      database: 0
+
+# 🔴 键名是 mybatis.lazy-initialization，不是 mybatis-plus.lazy-initialization：
+#    EnlevMybatisAutoConfiguration 的 @MapperScan 上写的是
+#    lazyInitialization = "${mybatis.lazy-initialization:false}"。
+#    bpm 与 infra 两份 application-unit-test.yaml 用的是 mybatis-plus.* 那个键
+#    （从上游 yudao 抄来的），于是那边的 Mapper 其实一直是【饿汉】—— 只是慢，不出错，
+#    所以从来没人发现。system 那份是对的。别照 bpm / infra 抄。
+mybatis:
+  lazy-initialization: true
+
+mybatis-plus:
+  type-aliases-package: ${enlev.info.base-package}.module.*.dal.dataobject
+  # 🔴 测试专用密钥，与生产 application.yaml 里那一个【刻意不同】。
+  #    本模块只有 qlzg_client.contact_mobile / id_card_no 两列走 @EncryptField，
+  #    现在的测试都不碰它；配上这一项是为了让第一个碰它的 DB 测试
+  #    不至于报一句和加密毫无关系的 NPE（EncryptTypeHandler 的 aes 是懒加载的）。
+  #    ⚠️ 别把它改成生产那个值：那样一来「测试数据能被生产密钥解开」，
+  #    而任何人把 test 目录下的密文贴到生产库里都不会报错。
+  encryptor:
+    password: qlzg-unit-test-only
+
+--- #################### 启凌智搭相关配置 ####################
+
+enlev:
+  info:
+    base-package: cn.enlev.ainb
+  qlzg:
+    # 🔴 单测默认 STANDARD（= core,ai,template,calc,case,review，MVP 的交付形态），
+    #    与生产 application.yaml 的默认值保持一致：既有的复核 / 测算 / 案例测试都在这个集合下写的。
+    #    ⚠️ 这一项【不能省】：@QlzgModuleGate 是一个 Condition，跑在扫描期，
+    #    而 QlzgModuleAssembly 对「缺不可关模块」是【抛】不是「兜成全量」——
+    #    少了这一行，qlzg 自己的每一个 boot IT 都会在启动期炸，
+    #    报的是「缺了 core / template」，看着像装配层坏了，其实是测试配置没跟上。
+    #    退化形态的测试用 @SpringBootTest(properties = "enlev.qlzg.modules=REPORT_ONLY") 覆盖它。
+    modules: STANDARD
+  tenant:
+    enable: true
+    # 🔴 与生产 application.yaml 保持同一份清单。少一项的话，
+    #    租户拦截器会给那张没有 tenant_id 列的表拼上 tenant_id = ?，
+    #    报「Unknown column」——而它同时会【把整条计量记录一起丢掉】。
+    ignore-tables:
+      - agent_model_price

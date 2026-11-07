@@ -1,0 +1,40 @@
+# 🔴 L0-4：这份文件存在的唯一理由是 —— **docker build 的上下文不受 .gitignore 约束**。
+#    .gitignore 只管「什么不进 git」，docker 会把上下文目录里的【全部】文件打包发给 daemon，
+#    包括没被 git 跟踪的本地产物。两者是不同的边界，忽略其中一个就会漏。
+#
+# 🔴 这里最要紧的是 _logs/：后端日志原样含着匿名 webhook 打进来的完整请求体，
+#    其中就有做提示注入实测用的 ZWSP(U+200B) / RLO(U+202E) 等不可信载荷。
+#    打进镜像等于把注入样本永久分发出去 —— 而且镜像层是删不掉的，
+#    事后 `docker rmi` 也清不掉已经 push 出去的那些。
+#
+# ⚠️ 真正用于构建镜像的上下文是 enlev-server/（compose 里写的就是它），
+#    那一层有自己一份 enlev-server/.dockerignore，且必须保留 target/enlev-server.jar。
+#    本文件管的是「有人从仓库根目录跑 docker build」这种情况 —— 那时 COPY ./target/...
+#    本来就会失败，但上下文已经先泄露过一遍了，所以照样要挡。
+
+# 版本库与 IDE：几十 MB 起，且 .git 里含全部历史（包括已被清除的敏感提交）
+.git
+.gitignore
+.gitattributes
+.idea
+.vscode
+*.iml
+*.iws
+*.ipr
+
+# 🔴 证据与日志：见文件头
+_logs
+_evidence
+*.log
+token.txt
+test-results
+
+# 构建产物。这里可以整片排掉：根目录上下文构建不出可用镜像，
+# 真要用 enlev-server/target/enlev-server.jar，上下文是 enlev-server/，走那一份 .dockerignore
+**/target
+.flattened-pom.xml
+
+# 系统与编辑器残留
+.DS_Store
+**/.DS_Store
+*.swp

@@ -15,7 +15,7 @@ import java.util.Set;
  *
  * <h3>为什么 infra 不能自己建菜单</h3>
  * infra 不能反向依赖 system（循环依赖），且走真正的 {@code MenuService.createMenu}
- * 才能触发 {@code @CacheEvict}（{@code FormDesignServiceImpl.java:383-388}）。
+ * 才能触发 {@code @CacheEvict}（{@code MenuServiceImpl#createMenu} 上那句）。
  * 绕过 Service 直接写库会让菜单缓存保留旧数据，
  * 表现是「菜单在库里但界面上看不到」。
  *
@@ -78,5 +78,20 @@ public interface MenuApi {
      * @return 目录清单（id/name/parentId/type）
      */
     List<MenuSimpleRespDTO> getEnabledDirectoryList();
+
+    /**
+     * 获取<b>全部</b>菜单（含停用的，不含已逻辑删除的）
+     *
+     * <p>供业务模块的菜单种子 Runner 判「这个模块装过没有」：
+     * 判据是有没有任何一个 {@code component} 以本模块前缀开头的菜单，
+     * 见 {@code QlzgMenuSeedRunner} 的幂等口径。
+     *
+     * <p>⚠️ 不做租户过滤 —— {@code system_menu} 没有 {@code tenant_id} 列，菜单是全局的。
+     * 也不按 {@code status} 过滤：管理员<b>停用</b>一个菜单与<b>删掉</b>它是两件事，
+     * 把停用的排除掉会让 Runner 把「被停用的整棵子树」误判成「没装过」而重建一遍
+     *
+     * @return 菜单清单
+     */
+    List<MenuSimpleRespDTO> getMenuList();
 
 }

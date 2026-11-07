@@ -34,6 +34,37 @@ public interface ErrorCodeConstants {
     ErrorCode FILE_NOT_EXISTS = new ErrorCode(1_001_003_001, "文件不存在");
     ErrorCode FILE_IS_EMPTY = new ErrorCode(1_001_003_002, "文件为空");
     ErrorCode FILE_PATH_INVALID = new ErrorCode(1_001_003_003, "文件路径不正确");
+    /**
+     * 文件属于别的租户。
+     *
+     * <p>{@code FileDO} 带 {@code @TenantIgnore}，租户插件对 {@code infra_file}
+     * <b>既不注入 WHERE 条件、也不注入 INSERT 列</b>，所以按 id 直取（{@code selectById}）
+     * 拿到的是全平台的行 —— 一个租户管理员只要能报出 id，就能读到、甚至删掉别的租户的文件。
+     * 启凌智估方案 §1.9 B2 给的修法是「写入时显式填 tenant_id，读取时由调用方自己加租户条件」，
+     * 这个码就是「调用方加的那道条件」没通过时抛的。
+     *
+     * <p>🔴 刻意不复用 {@link #FILE_NOT_EXISTS}：两者在运维上是完全不同的两件事。
+     * 「不存在」要查是不是 id 报错了，「不属于你」要查是不是有人在做横向遍历 ——
+     * 后者是安全事件的信号，混成一个码就等于把这个信号从日志里抹掉了。
+     * 代价是向调用方泄露了「这个 id 存在」，而 id 是自增的、本来就无需保密。
+     */
+    ErrorCode FILE_ACCESS_DENIED = new ErrorCode(1_001_003_004, "文件不属于当前租户，无权访问");
+
+    /**
+     * 文件被业务侧的<b>保留期 / 引用</b>锁住了，不能删（方案 §5.2 B9 第 ① 步、§11.12 闸 G-09）
+     *
+     * <p>判据不在 infra：{@code infra_file} 不知道自己存的是头像还是一份法定评估档案，
+     * 那个语义长在业务模块的表里，所以由 {@link cn.enlev.ainb.module.infra.api.file.FileRetentionChecker}
+     * 的实现给出，infra 只负责把「锁着」翻译成这一个码。
+     *
+     * <p>🔴 占位符里填的是<b>原因</b>，不是 id：批量删除时一次可能锁住好几个文件，
+     * 用户要能一眼看出「哪一份、为什么、锁到什么时候」，否则他只会反复重试。
+     *
+     * <p>🔴 刻意不复用 {@link #FILE_ACCESS_DENIED}：那个码是<b>安全事件</b>的信号
+     * （有人在做横向遍历），而这个码是<b>合规保护生效</b>的信号 —— 系统干了它该干的事。
+     * 混成一个码，日志里就分不清「有人在试探」和「档案被正确挡住」。
+     */
+    ErrorCode FILE_RETENTION_LOCKED = new ErrorCode(1_001_003_005, "文件在保留期内，不能删除：{}");
 
     // ========== 代码生成器 1-001-004-000 ==========
     ErrorCode CODEGEN_TABLE_EXISTS = new ErrorCode(1_001_004_002, "表定义已经存在");
@@ -107,7 +138,11 @@ public interface ErrorCodeConstants {
     // ========== 以下为建模规范类校验（P0b），均只作用于新建路径，导入存量表不受限 ==========
     ErrorCode DATA_MODEL_TABLE_NAME_NOT_SNAKE_CASE = new ErrorCode(1_001_202_029, "表名({})不符合命名规范：必须全小写，由字母、数字、下划线组成，以字母开头、以字母或数字结尾");
     ErrorCode DATA_MODEL_COLUMN_NAME_NOT_SNAKE_CASE = new ErrorCode(1_001_202_030, "字段名({})不符合命名规范：必须全小写，由字母、数字、下划线组成，以字母开头、以字母或数字结尾");
-    ErrorCode DATA_MODEL_TABLE_PREFIX_REQUIRED = new ErrorCode(1_001_202_031, "表名({})必须以「{}」开头，用于与框架表、第三方表区分");
+    // 🔴 F2 之后前缀是多值的，所以第二个占位符是「用、连接的一份清单」而不是单个前缀。
+    //    措辞刻意写成「以下列前缀之一开头」而不是沿用「以「{}」开头」——
+    //    后者在清单变成 qlzg_app_、biz_ 之后会读成「必须以字符串『qlzg_app_、biz_』开头」，
+    //    而照着它改名的人会得到一个仍然被拒的表名。
+    ErrorCode DATA_MODEL_TABLE_PREFIX_REQUIRED = new ErrorCode(1_001_202_031, "表名({})必须以下列前缀之一开头：{}，用于与框架表、第三方表区分");
     ErrorCode DATA_MODEL_INDEX_NAME_PREFIX_INVALID = new ErrorCode(1_001_202_032, "索引名({})不符合规范：唯一索引须以 uk_ 开头，普通索引须以 idx_ 开头");
     ErrorCode DATA_MODEL_TABLE_COMMENT_INVALID = new ErrorCode(1_001_202_033, "表描述({})不合法：至少 2 个字符，且不能是纯数字或纯标点");
     ErrorCode DATA_MODEL_COLUMN_COMMENT_INVALID = new ErrorCode(1_001_202_034, "字段({})的描述({})不合法：至少 2 个字符、不能与字段名相同、不能是纯数字或纯标点");
@@ -170,6 +205,26 @@ public interface ErrorCodeConstants {
     ErrorCode DATA_MODEL_RECORD_VERSION_REQUIRED = new ErrorCode(1_001_202_042,
             "本次更新没有带上版本号，已拒绝执行：缺少它乐观锁就形同没开（MyBatis-Plus 会静默跳过版本条件），"
                     + "并发覆盖会照旧发生且不报错。请先读回这条记录、把 version 一并带上再提交");
+    // 🔴 F4（V5 §5.9.1）：GLOBAL / LEGACY 两种策略下 tenant_id 列【根本不存在】，
+    //    而 DynamicSqlExecutor.appendTenantCondition 是靠「这张表实际有没有 tenant_id 列」
+    //    决定要不要拼租户条件的 —— 于是建出来的不是一张「隔离弱一点」的表，是一张【零隔离】的表：
+    //    租户 A 的动态表单数据，租户 B 在数据查看页原样读到，全程 200、没有任何日志。
+    //    此前建表路径对 profile 零校验，界面还把它做成三选一的下拉，等于把这条路径摆在明面上。
+    // ⚠️ 只在【新建】路径拦。importTables 登记存量表不受影响：那是在描述一张已经存在的表的
+    //    真实结构，拦住它只会让存量 GLOBAL 表变成「库里有、数据模型里看不见」的孤儿。
+    ErrorCode DATA_MODEL_SYSTEM_COLUMN_PROFILE_NOT_ALLOWED = new ErrorCode(1_001_202_043,
+            "系统列策略({})不允许用于新建表：{}。新建表一律使用 TENANT（含 tenant_id）—— "
+                    + "GLOBAL / LEGACY 建出来的表没有 tenant_id 列，租户隔离会整表失效且【不报错】，"
+                    + "任何租户都能读到它的全部数据");
+    // 🔴 F6（V5 §5.9.8）：受管但禁物理 DROP。判据与「为什么不可配」见
+    //    SqlSafeGuard.DROP_FORBIDDEN_PREFIXES。
+    // ⚠️ 与 DATA_MODEL_DROP_TABLE_HAS_DATA(1_001_202_016) 刻意分开：那一条的出路是
+    //    「勾选我已知晓风险」，这一条【没有出路】。复用那一条会让人以为再确认一次就能删，
+    //    而前端也确实会照着 msg 里的关键字弹第二次确认框。
+    ErrorCode DATA_MODEL_DROP_FORBIDDEN = new ErrorCode(1_001_202_044,
+            "表({})属于前缀「{}」，禁止物理删除：DROP TABLE 没有回收站、不可回滚，"
+                    + "而这类表整张都是机构自己的业务台账。如只需从数据模型里移除，"
+                    + "请改用「仅删除登记、保留真实表」");
 
     // ========== 数据接口 1-001-203-000 ==========
     ErrorCode DATA_INTERFACE_NOT_EXISTS = new ErrorCode(1_001_203_000, "数据接口不存在");
@@ -398,5 +453,112 @@ public interface ErrorCodeConstants {
 
     // 运行时
     ErrorCode BILL_TEMPLATE_GENERATE_FAIL = new ErrorCode(1_001_206_020, "单号生成失败：{}");
+
+    // ========== 平台计量 1-001-207-000 ==========
+    /**
+     * 配额闸门拒绝（{@code infra_resource_quota.action_on_exceed = BLOCK}）
+     *
+     * <p>🔴 与 {@code METERING_CAP_EXCEEDED}（AI 侧的 token 熔断）是两个东西，
+     * 方案 §21.3 明确要求不许混用：一个是「这个租户买够了没有」，
+     * 另一个是「平台今天还能不能再烧钱」。混成一个错误码，运维就无法从告警里分辨
+     * 是该找客户加购、还是该拉闸限流。
+     *
+     * <p>抛这个码而<b>不是</b>返回一个「不允许」的布尔值，理由见
+     * {@link cn.enlev.ainb.module.infra.service.metering.QuotaCheckResult} 的类注释。
+     */
+    ErrorCode METERING_QUOTA_EXCEEDED = new ErrorCode(1_001_207_000, "{}已超出配额（{}），本次操作被拒绝");
+
+    /**
+     * 对账页的账期参数不合法
+     *
+     * <p>🔴 抛错而不是「兜底成当月」：账期决定了看的是哪一份账单，
+     * 悄悄兜底的表现是运维以为在看 10 月、实际拿到的是 11 月的数 ——
+     * 两份账单长得一模一样，只有表头那个月份不同，而对账时没人会去核对表头。
+     */
+    ErrorCode METERING_PERIOD_INVALID = new ErrorCode(1_001_207_001, "账期({})格式不正确，应为 yyyy-MM，例如 2026-11");
+
+    /**
+     * 账期晚于当月
+     *
+     * <p>🔴 不返回一份「全是 0」的账单：一份 2030 年 1 月的 ¥0 账单是可以被截图、
+     * 被引用、被当成「我们那个月没用」的证据的，而它真正的含义只是「那个月还没发生」。
+     * 「不存在」与「是 0」必须能区分，这条与 BZ-04 那个「一行不会因为没用量就消失」
+     * 是同一个判断的两面。
+     */
+    ErrorCode METERING_PERIOD_NOT_STARTED = new ErrorCode(1_001_207_002, "账期({})还没开始，没有账单可看");
+
+    /**
+     * 配额行不存在
+     *
+     * <p>🔴 不静默当成「新建」：改一个不存在的 id 若被兜成插入，运维会得到一次
+     * 「保存成功」，而他想改的那一行一个字都没变 —— 单价还是没配上，账单还是没金额。
+     */
+    ErrorCode METERING_QUOTA_NOT_EXISTS = new ErrorCode(1_001_207_003, "配额行({})不存在");
+
+    /**
+     * 唯一键冲突：同一租户 × 资源 × 周期类型 × 周期只能有一行
+     *
+     * <p>🔴 给友好错误而不是把 {@code DuplicateKeyException} 抛出去：那张唯一键
+     * {@code uk_tenant_resource_period} 刻意<b>不含 deleted</b>（理由见 {@code ResourceQuotaDO}
+     * 的类注释，是为了不重犯 B8），所以冲突信息里出现「deleted」只会把人引到错的方向上。
+     */
+    ErrorCode METERING_QUOTA_DUPLICATE = new ErrorCode(1_001_207_004,
+            "资源({})在 {} 周期({})已经配过配额了，一个租户的一种资源在一个周期里只能有一行");
+
+    /** 资源类型不是 §10.8 那七个计费维度之一 */
+    ErrorCode METERING_QUOTA_TYPE_INVALID = new ErrorCode(1_001_207_005,
+            "资源类型({})不是已知的计费维度。🔴 新增一个维度是商业决定，不能由一次配置悄悄完成");
+
+    /** 周期与周期类型不匹配 */
+    ErrorCode METERING_QUOTA_PERIOD_KEY_INVALID = new ErrorCode(1_001_207_006,
+            "周期({})与周期类型({})不匹配，应形如 {}");
+
+    /**
+     * 超额动作不是已知取值
+     *
+     * <p>⚠️ 读的一侧（{@code QuotaExceedActionEnum#of}）刻意把脏值兜到 WARN——
+     * 因为「一个认不出的配置值把客户服务停掉」比「多放一点用量」严重得多。
+     * 写的一侧<b>反过来</b>：拒收。否则那个兜底就变成了「输错了也保存成功，
+     * 而且保存进去的值从此在界面上显示为『告警』」，运维再也看不出自己当初想配的是 BLOCK。
+     */
+    ErrorCode METERING_QUOTA_ACTION_INVALID = new ErrorCode(1_001_207_007,
+            "超额动作({})不是已知取值，只能是 WARN（告警）/ THROTTLE（降速）/ BLOCK（阻断）");
+
+    /**
+     * 历史账期的行只读
+     *
+     * <p>🔴 这条是「开期快照」纪律的最后一道闸。{@code price_per_unit} 与 {@code quota_limit}
+     * 在开期那一刻从模板<b>复制</b>成快照，为的就是「上个月按什么价算的」有个不会漂的答案；
+     * 允许回头改历史行，等于把那个答案又变成可编辑的 —— 而客户手上那份已经付过钱的账单不会跟着变，
+     * 于是「你凭什么按这个价算」这个问题重新失去答案。
+     *
+     * <p>⚠️ <b>当期行不受此限</b>：{@code MeteringPriceResolver#capture} 读的是当期行的单价，
+     * 而当期行往往在配价之前就被第一次上传开出来了（价是 NULL）。只让改模板的后果是
+     * 「忘在月初之前配价」= 这个月的账单永远没有金额，而 {@code copyFromTemplate}
+     * 是复制不是引用，事后配模板救不回已经开出来的行。
+     */
+    ErrorCode METERING_QUOTA_HISTORY_READONLY = new ErrorCode(1_001_207_008,
+            "账期({})已经过去，那一行的单价与上限是当时出账的依据，不能改");
+
+    /**
+     * 唯一键的四列不可改
+     *
+     * <p>改 {@code resource_type} / {@code period_type} / {@code period_key} 不是「改配置」，
+     * 是<b>把一行搬到另一个账期上</b>：搬走之后原账期少一行（账单上那一行会消失或变成未定价），
+     * 目标账期多一行用量（{@code quota_used} 是原账期累计出来的，与目标账期毫无关系）。
+     * 两边都错，且都不报错。
+     */
+    ErrorCode METERING_QUOTA_KEY_IMMUTABLE = new ErrorCode(1_001_207_009,
+            "资源类型与周期是配额行唯一键的一部分，不能改（{}）—— 要换请新建一行");
+
+    /**
+     * 周期类型不是已知取值
+     *
+     * <p>⚠️ 与 {@link #METERING_QUOTA_PERIOD_KEY_INVALID} 分开：那条说的是
+     * 「类型认得、但周期与它不配对」（例如 MONTH 配了 {@code 2026-11-05}），
+     * 这条说的是「类型本身就不认得」。两者的修法不一样，合成一条会让人先去改周期。
+     */
+    ErrorCode METERING_QUOTA_PERIOD_TYPE_INVALID = new ErrorCode(1_001_207_010,
+            "周期类型({})不是已知取值，只能是 DAY（按天）/ MONTH（按月）/ YEAR（按年）/ TOTAL（不限周期）");
 
 }

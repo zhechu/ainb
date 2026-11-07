@@ -271,7 +271,7 @@ public class DataRowFilterResolver {
             //        一旦落恒假，管理员就再没有任何办法把它关掉。
             //
             // 这也与本方法既有口径一致：数据集资源停用时 selectListByDatasetTable
-            // 直接查不出来（ResourceMapper:126 带 status=ENABLE），结果是整表不过滤；
+            // 直接查不出来（ResourceMapper#selectListByDatasetTable 带 status=ENABLE），结果是整表不过滤；
             // 授权配置页的规则下拉同样只列启用规则（RuleAdminController#getSimpleRuleList）。
             // 前端删除规则的确认文案说的也是这个语义：「引用它的授权行将失去行过滤效果」。
             //

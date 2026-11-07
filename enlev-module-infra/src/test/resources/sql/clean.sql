@@ -13,3 +13,5 @@ DELETE FROM "infra_data_model";
 DELETE FROM "infra_form_design";
 DELETE FROM "infra_form_design_menu";
 DELETE FROM "infra_form_design_version";
+DELETE FROM "infra_file_usage_log";
+DELETE FROM "infra_file_usage_orphan";

@@ -43,6 +43,13 @@ public class PermissionApiImpl implements PermissionApi {
     }
 
     @Override
+    public Set<Long> getUserRoleIdListByUserId(Long userId) {
+        // 🔴 刻意不走 ...FromCache 那个版本，理由写在接口的 javadoc 上：
+        //    调用方是复核降级留痕的角色快照，那一行要存 30 年
+        return permissionService.getUserRoleIdListByUserId(userId);
+    }
+
+    @Override
     public boolean hasAnyPermissions(Long userId, String... permissions) {
         return permissionService.hasAnyPermissions(userId, permissions);
     }

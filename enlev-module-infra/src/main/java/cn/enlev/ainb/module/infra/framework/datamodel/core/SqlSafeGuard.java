@@ -5,6 +5,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.mybatis.core.util.SystemTablePolicy;
 import cn.enlev.ainb.framework.mybatis.core.util.TableOperation;
 
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -235,20 +236,105 @@ public class SqlSafeGuard {
      * 这与 {@link #checkNotFrameworkTable(String)} 是<b>两道独立的关卡，都要过</b>：
      * <ul>
      *   <li>{@code checkNotFrameworkTable} 是反向黑名单 —— 不许撞上 24 个框架/预留模块前缀</li>
-     *   <li>本方法是正向白名单 —— 必须以约定前缀开头</li>
+     *   <li>本方法是正向白名单 —— 必须以约定前缀之一开头</li>
      * </ul>
      * 少了正向这道，{@code abc}、{@code t1}、{@code yonghubiao} 这类名字全都合法，
      * 而它们还会被 {@code getDatabaseTableList} 喂给表单设计器，长期下来库里没人认得清哪些是业务表。
      *
+     * <p>🔴 前缀是<b>多值</b>的（V5 §5.9.1 F2），理由见 {@code DataModelProperties.tablePrefix}。
+     * 这里只负责「命中任意一个即放行」，归一化（逗号拆分、去空白、去重）在配置类里做完再传进来 ——
+     * 否则本方法与前端拿到的那份白名单会对同一份 yaml 得出不同结论，
+     * 表现是「前端放开了、后端还拦着」（V5 测试 #33 ④ 钉的就是这件事）。
+     *
+     * <p>⚠️ 但本方法<b>不假设</b>调用方归一化过：空白项在这里再滤一次、再 trim 一次。
+     * 理由是两种「没配前缀」的表示必须给出同一个结论 —— {@code table-prefix:} 留空经归一化是
+     * 空清单（放行），而 {@code ["", "  "]} 若按「清单非空」处理，结果是<b>所有</b>表名都被拒，
+     * 谁都建不出表。同一份配置因表示形态不同而结论相反，坏的那一种还更彻底。
+     *
      * @param enforced 是否启用，来自 {@code DataModelProperties.tablePrefixEnforced}
-     * @param prefix   要求的前缀，来自 {@code DataModelProperties.tablePrefix}
+     * @param prefixes 允许的前缀清单，来自 {@code DataModelProperties.resolveTablePrefixes()}
      */
-    public static void checkBusinessTablePrefix(String tableName, boolean enforced, String prefix) {
-        if (!enforced || StrUtil.isBlank(prefix)) {
+    public static void checkBusinessTablePrefix(String tableName, boolean enforced, List<String> prefixes) {
+        if (!enforced) {
             return;
         }
-        if (tableName == null || !tableName.toLowerCase().startsWith(prefix.toLowerCase())) {
-            throw exception(DATA_MODEL_TABLE_PREFIX_REQUIRED, tableName, prefix);
+        List<String> effective = CollUtil.emptyIfNull(prefixes).stream()
+                .filter(StrUtil::isNotBlank)
+                .map(String::trim)
+                .toList();
+        if (effective.isEmpty()) {
+            return;
+        }
+        String lowerName = tableName == null ? "" : tableName.toLowerCase();
+        boolean hit = effective.stream().anyMatch(prefix -> lowerName.startsWith(prefix.toLowerCase()));
+        if (!hit) {
+            throw exception(DATA_MODEL_TABLE_PREFIX_REQUIRED, tableName, String.join("、", effective));
+        }
+    }
+
+    /**
+     * 启凌智估的「动态表单绑定表」前缀
+     *
+     * <p>🔴 它同时是<b>建表白名单</b>的一项（{@code DataModelProperties.tablePrefix} 的默认值引用它）
+     * 与<b>禁物理 DROP</b> 的唯一判据（{@link #DROP_FORBIDDEN_PREFIXES}）。
+     * 两处必须是同一个字面量：只在前者里，机构建得出表却随时能被 DROP 掉整张台账；
+     * 只在后者里，表压根建不出来，那条 DROP 禁令就守着一个不存在的东西。
+     *
+     * <p>⚠️ 它与 {@code qlzg_} 不是一回事：{@code qlzg_*} 那 48 张平台表由增量脚本建、
+     * 不经数据模型，而 {@code qlzg_app_*} 是机构在「动态表单」页自己建的纯台账
+     * （V5 D18 ⑨：整张表都是机构自己的）。
+     *
+     * <p>🔴 <b>对 V5 §5.9.2 决策表的一处改判：{@code qlzg_} 没有进 {@code SystemTablePolicy.RESERVED_MODULE}。</b>
+     * 那张表要求把它加进黑名单「禁止低代码建同名前缀表」，但照字面做会同时打死两件事：
+     * <ol>
+     *   <li><b>白名单会被自己的黑名单否掉。</b>{@code qlzg_app_survey}.startsWith("qlzg_") 为真，
+     *       于是 F2 刚放开的 {@code qlzg_app_} 立刻被 {@code checkNotFrameworkTable} 拦死 ——
+     *       一个前缀同时出现在「必须以此开头」和「不许以此开头」两份名单里，
+     *       而这两份名单分属两个模块，谁都不会红</li>
+     *   <li><b>§1.6 三分法的 IMPORT 那一类会断。</b>{@code RESERVED_MODULE} 管的是
+     *       {@code DDL} 与 {@code REGISTER} 两种操作，而三分法恰恰要求 {@code qlzg_*} 平台表
+     *       走「导入已有表」登记进来 —— 加进去等于禁止登记自己模块的表</li>
+     * </ol>
+     * 它要防的那个洞（低代码建出 {@code qlzg_xxx} → 不受 {@code TableInfoHelper} 管 → 零隔离）
+     * 已经由另外两道关堵住了：新建路径的<b>正向白名单</b>只放行 {@code biz_} 与 {@code qlzg_app_}，
+     * {@code qlzg_case} 这类平台表名压根建不出来（{@code SqlSafeGuardConventionTest} 钉着）；
+     * 而 {@code qlzg_app_*} 一律带 {@code tenant_id}，因为 F4 把新建的 profile 锁死在 TENANT。
+     */
+    public static final String QLZG_APP_PREFIX = "qlzg_app_";
+
+    /**
+     * 受管、但<b>禁止物理 DROP</b> 的表前缀（V5 §5.9.8 F6）
+     *
+     * <p>🔴 <b>刻意硬编码在这里，不做成 yaml 配置项。</b>本类的既有分工就是这条线：
+     * 「别把库搞乱」的建模规范可关（在 {@code DataModelProperties} 里），
+     * 「别把库搞坏」的一律硬编码不可关。物理 {@code DROP TABLE} 没有回收站、不可回滚、
+     * 不进 binlog 的业务语义 —— 它属于后者。一个能在 yaml 里关掉的禁令，
+     * 迟早会在某次「先关一下让我删掉这张废表」之后忘了打开。
+     *
+     * <p>⚠️ 禁的是<b>物理删表</b>，不是「取消登记」：{@code deleteDataModel(id, dropTable=false)}
+     * 对这些表照常可用（表还在库里，随时能「导入已有表」登记回来）。
+     * 与 {@code DATA_MODEL_DROP_TABLE_HAS_DATA} 也不是一回事 —— 那一条的出路是
+     * 「勾选我已知晓风险」，而这一条<b>没有出路</b>，勾什么都过不去；
+     * 复用那一条会让人以为再确认一次就能删。
+     */
+    public static final List<String> DROP_FORBIDDEN_PREFIXES = List.of(QLZG_APP_PREFIX);
+
+    /**
+     * 校验这张表允许被物理 DROP
+     *
+     * @param tableName 表名
+     * @see #DROP_FORBIDDEN_PREFIXES 为什么这份名单不可配
+     */
+    public static void checkTableDroppable(String tableName) {
+        if (tableName == null) {
+            return;
+        }
+        String lowerName = tableName.toLowerCase();
+        String hit = DROP_FORBIDDEN_PREFIXES.stream()
+                .filter(prefix -> lowerName.startsWith(prefix.toLowerCase()))
+                .findFirst().orElse(null);
+        if (hit != null) {
+            throw exception(DATA_MODEL_DROP_FORBIDDEN, tableName, hit);
         }
     }
 

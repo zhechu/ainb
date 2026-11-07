@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.enlev.ainb.framework.common.enums.CommonStatusEnum;
 import cn.enlev.ainb.framework.datapermission.core.annotation.DataPermission;
 import cn.enlev.ainb.framework.datapermission.core.util.DataPermissionUtils;
+import cn.enlev.ainb.framework.mq.redis.core.RedisMQTemplate;
 import cn.enlev.ainb.module.system.controller.admin.permission.vo.grant.EffectiveActionVO;
 import cn.enlev.ainb.module.system.controller.admin.permission.vo.grant.EffectiveResourceNodeVO;
 import cn.enlev.ainb.module.system.controller.admin.permission.vo.grant.EffectiveTreeRespVO;
@@ -27,6 +28,7 @@ import cn.enlev.ainb.module.system.framework.permission.core.decision.GrantDecis
 import cn.enlev.ainb.module.system.framework.permission.core.scan.PermissionStringResolver;
 import cn.enlev.ainb.module.system.framework.permission.core.subject.SubjectKey;
 import cn.enlev.ainb.module.system.framework.permission.core.subject.SubjectTypeEnum;
+import cn.enlev.ainb.module.system.mq.message.permission.ResourceChainEvictMessage;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;
@@ -95,6 +97,12 @@ public class GrantDecisionService {
      */
     @Resource
     private PermissionProperties permissionProperties;
+    /**
+     * 只为在驱逐 {@link #resourceChainCache} 时向其它实例广播一次（K1，见该字段的注释）。
+     * 与本类其余依赖一样走字段注入 —— 自检测试里是 {@code new GrantDecisionService()} 再逐个 setField 的
+     */
+    @Resource
+    private RedisMQTemplate redisMQTemplate;
 
     /**
      * 这个用户是不是超管
@@ -287,22 +295,40 @@ public class GrantDecisionService {
      * 取一个权限串的全部资源祖先链（一个串可能对应多行资源，所以是链的列表）
      *
      * <p>抽出来是因为 {@link #hasPermission} 与 {@link #resolveResourceChain}
-     * 原本各自内联了一份完全相同的 {@code computeIfAbsent}。两份的坏处不是重复，
+     * 原本各自内联了一份完全相同的缓存读取。两份的坏处不是重复，
      * 而是<b>缓存键</b>：塌缩后两边都必须按「解析出的身份串」而不是原始串入缓存，
-     * 漏改一处就会让同一个资源在缓存里存两份、且诊断页显示的链与鉴权用的链不同
+     * 漏改一处就会让同一个资源在缓存里存两份、且诊断页显示的链与鉴权用的链不同。
+     * 🔴 加 TTL（K1）之后这条更是硬约束：过期重建的逻辑只能有一份，
+     * 漏掉一处就等于那条路径上的缓存永远不会过期
      */
     private List<List<ResourceDO>> chainsOf(String permission) {
-        // ⚠️ computeIfAbsent 包住了整个查询（含 selectListByPermission），
-        // 不能把 selectListByPermission 提到外面再传进来 ——
-        // 那样缓存没命中时照样每次查库，缓存只在后续调用生效，等于白加
-        return resourceChainCache.computeIfAbsent(permission, k -> {
-            List<ResourceDO> found = resourceMapper.selectListByPermission(k);
-            List<List<ResourceDO>> built = new ArrayList<>(found.size());
-            for (ResourceDO r : found) {
-                built.add(buildResourceChain(r));
+        // ⚠️ 用 compute 而不是「先 get、过期了再 remove + computeIfAbsent」：
+        //    compute 在 bin 锁内一次完成「判过期 → 重建 → 写回」，同一个 key 上并发只有一个线程查库。
+        //    原本用的是 computeIfAbsent，但它表达不了「命中了、可是已经过期」。
+        //    ⚠️ 也因此 mapping function 里不许再去动这个 map（ConcurrentHashMap 会阻塞，
+        //    甚至抛 IllegalStateException）—— loadChains 只碰 resourceMapper，是安全的
+        return resourceChainCache.compute(permission, (key, cached) -> {
+            long now = System.currentTimeMillis();
+            if (cached != null && !cached.expired(now)) {
+                return cached;
             }
-            return built;
-        });
+            return new ResourceChainEntry(loadChains(key), now + RESOURCE_CHAIN_CACHE_TTL_MILLIS);
+        }).chains();
+    }
+
+    /**
+     * 查库建链
+     *
+     * <p>⚠️ 不要把它提到 {@link #chainsOf} 外面再把结果传进来 ——
+     * 那样缓存没命中时照样每次查库，缓存只在后续调用生效，等于白加
+     */
+    private List<List<ResourceDO>> loadChains(String permission) {
+        List<ResourceDO> found = resourceMapper.selectListByPermission(permission);
+        List<List<ResourceDO>> built = new ArrayList<>(found.size());
+        for (ResourceDO r : found) {
+            built.add(buildResourceChain(r));
+        }
+        return built;
     }
 
     /**
@@ -377,16 +403,23 @@ public class GrantDecisionService {
      *
      * <h3>为什么用进程内缓存而不是 Redis</h3>
      *
-     * 资源树在两次部署之间是完全静态的 —— 发布一张表单或一个菜单才会改变。
+     * 资源树在两次部署之间几乎是静态的 —— 发布一张表单或一个菜单才会改变。
      * Redis 多了一次网络往返；进程内 {@link ConcurrentHashMap} 是纳秒级。
      *
-     * <h3>⚠️ 缓存失效的唯一触发点</h3>
+     * <h3>🔴 K1：两层失效，缺一不可</h3>
      *
-     * 表单发布、菜单新增/删除、资源迁移 —— 这些都会改变资源树，必须调
-     * {@link #evictResourceChainCache()} 清掉这个缓存；否则旧的祖先链会一直生效，
-     * 新配的授权对已经在线的应用实例不生效（重启才生效）。
-     * 这是一个比 Redis 更隐蔽的失效风险：Redis key 的 TTL 到了自然失效，
-     * 这里不会。
+     * 这个缓存原本<b>没有 TTL</b>，只靠 {@link #evictResourceChainCache()} 手工清，
+     * 而 {@code clear()} 只清本进程。两个后果都实测发生过：
+     * <ol>
+     *   <li><b>绕过应用改库就永久不生效</b>：直接对 MySQL 跑增量脚本改了资源的
+     *       {@code path} / {@code menu_id}，一行 Java 都没执行，也就没有任何驱逐。
+     *       表现是「非超管的授权判定仍按旧链走，且不重启不会好」，
+     *       而它的症状（左侧菜单里少一项）最容易被误诊成种子脚本写错了；</li>
+     *   <li><b>实例之间不一致</b>：A 清了、B 还拿着旧链，同一个用户刷新两次得到两种权限。</li>
+     * </ol>
+     * <b>TTL 治 ①</b>（没人驱逐也会在 5 分钟后自愈），<b>Redis 广播治 ②</b>（应用内的写路径
+     * 立刻在所有实例生效，不必等 TTL）。
+     * 🔴 只加广播是不够的：广播的触发点在 Java 代码里，而 ① 那个场景压根不经过 Java。
      *
      * <p>🔴 全部写路径收口在 {@code ResourceServiceImpl} 的 5 个写方法里统一驱逐
      *（create / update / delete / delete-list / syncFromMenu，见其 {@code evictChainCache}）：
@@ -397,21 +430,82 @@ public class GrantDecisionService {
      * 空链入缓存且永不失效，该流程对所有人「谁都发不了」，只有重启后端才恢复。
      * 新增任何直接写 {@code resourceMapper} 的代码都必须补一次驱逐。
      *
+     * <h3>为什么 TTL 敢给到分钟级</h3>
+     *
+     * 缓存的是<b>资源树的形状</b>（权限串 → 祖先链），<b>不含授权行</b> ——
+     * {@code sys_grant} 每次判定都是新查的。所以「收回某个人的权限」是立刻生效的，
+     * TTL 只影响「资源被挪到了树的另一个位置」这类结构性变更。
+     *
+     * <p>TTL 刻意写成常量、不进 {@code PermissionProperties}：与本类里 {@code collapse-enabled}
+     * 那条注释同理 —— 配错一个数就是一次静默的授权口径漂移，而它没有任何业务上的调整需求。
+     *
+     * <p>⚠️ 字段与 {@link ResourceChainEntry} 都是<b>包内可见</b>而不是 private，
+     * 只为让测试能植入一个「已过期」的条目 —— 否则要验 TTL 就得往生产代码里塞一个假时钟。
+     * 生产侧没有第二个读取方。
+     *
      * 压测前：每次链查询 = 1 次批量 path IN + N 次祖先路径 = ~100ms（idx 缺失导致全扫）
      * 压测后（缓存命中）：~0ms
      */
-    private final ConcurrentHashMap<String, List<List<ResourceDO>>> resourceChainCache =
-            new ConcurrentHashMap<>(1024);
+    final ConcurrentHashMap<String, ResourceChainEntry> resourceChainCache = new ConcurrentHashMap<>(1024);
+
+    /** {@link #resourceChainCache} 的存活时长，取值理由见其注释 */
+    static final long RESOURCE_CHAIN_CACHE_TTL_MILLIS = 5 * 60 * 1000L;
 
     /**
-     * 清空资源链进程级缓存
+     * 一条缓存条目：祖先链 + 过期时刻
      *
-     * ⚠️ 必须在资源树发生变化时调用 —— 见 {@link #resourceChainCache} 的注释。
+     * <p>⚠️ 过期判定用 {@code >=} 而不是 {@code >}：TTL 取 0 时语义应当是「立刻过期」，
+     * 用 {@code >} 的话 0 会变成「同一毫秒内仍然有效」—— 一个只在压测/测试里才会碰到的边界，
+     * 但方向必须是对的。
+     */
+    record ResourceChainEntry(List<List<ResourceDO>> chains, long expireAtMillis) {
+
+        boolean expired(long nowMillis) {
+            return nowMillis >= expireAtMillis;
+        }
+
+    }
+
+    /**
+     * 清空资源链缓存（只清本进程），并广播给其它实例
+     *
+     * <p>🔴 顺序是「先清本地，再广播」，不能反过来：广播要过 Redis，
+     * 而 Redis 挂了不应该让本进程继续拿着一份<b>明知</b>过期的链去判权限。
+     * 广播失败只 WARN 不抛 —— 其它实例最迟在 TTL 之后自愈，这是可接受的降级；
+     * 也正因为有 TTL 兜底，这里才敢把异常吞掉。
+     *
+     * <p>⚠️ 必须在资源树发生变化时调用 —— 见 {@link #resourceChainCache} 的注释。
      * 从 Spring 上下文外部（定时任务、部署钩子）也可以直接调
      */
     public void evictResourceChainCache() {
+        clearResourceChainCache();
+        try {
+            redisMQTemplate.send(new ResourceChainEvictMessage());
+        } catch (RuntimeException ex) {
+            // catch 得刻意宽：这里的失败模式除了 Redis 不可用，还包括容器没起 RedisMQTemplate
+            // （例如单元测试里只 new 了一个 GrantDecisionService）。两种都不该让调用方的写操作回滚 ——
+            // 资源树已经改成功了，缓存清不掉最多是「旧链多活 5 分钟」，
+            // 而抛出去的表现是「菜单保存失败」，那是把一个小得多的问题换成了一个大得多的问题。
+            log.warn("[evictResourceChainCache][本进程已清空，但广播失败：其它实例将在 {} 分钟后自行过期]",
+                    RESOURCE_CHAIN_CACHE_TTL_MILLIS / 1000 / 60, ex);
+        }
+    }
+
+    /**
+     * 只清本进程的资源链缓存，<b>不广播</b>
+     *
+     * <p>🔴 收到广播的那一侧必须调这个而不是 {@link #evictResourceChainCache()}：
+     * 后者清完会再广播一次，而 Redis pub/sub 把消息投递给<b>包括发布者自己</b>的所有订阅者，
+     * 于是「A 发布 → A、B 都收到 → 都再发布 → ……」变成一个自我维持的环。
+     * 详见 {@code ResourceChainEvictConsumer} 的类注释。
+     *
+     * <p>⚠️ 是 public 只为让 {@code mq.consumer.permission} 包里的消费者能调到 ——
+     * 应用代码一律用 {@link #evictResourceChainCache()}，
+     * 调这个就等于「改了资源树但不告诉其它实例」。
+     */
+    public void clearResourceChainCache() {
         resourceChainCache.clear();
-        log.info("[evictResourceChainCache][资源链缓存已清空，下次访问将重建]");
+        log.info("[clearResourceChainCache][资源链缓存已清空，下次访问将重建]");
     }
 
     /**
@@ -1135,7 +1229,9 @@ public class GrantDecisionService {
      * 新起一个 cache 名就得去这 5 处各加一条，<b>漏一处就是「保存成功了、智能查看还是旧的」</b>，
      * 而这恰好是本仓库最贵的那类缺陷。何况成本本来就低：3 次查询 + 内存 O(1002×4)，
      * 毫秒级；这不是登录热路径，是管理员点开一次的页面。
-     * 也别再造一个「没有 TTL、只靠手工清」的进程内缓存（{@link #resourceChainCache} 已经是了）。
+     * 也别再造一个「没有 TTL、只靠手工清」的进程内缓存 —— {@link #resourceChainCache} 曾经就是，
+     * K1 给它补上 TTL 与广播失效之后，它已经是一处普通的带失效机制的缓存了。
+     * 🔴 纪律的价值在于「例外清单为空」：留一个例外，下一个人就会留第二个。
      *
      * @param subject             要看的主体，通常是 {@code SubjectKey.ofRole(roleId)}
      * @param includeFieldLevel   是否包含 COLUMN / FIELD 这两类字段级资源

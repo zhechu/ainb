@@ -6,6 +6,7 @@ import lombok.Data;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 联动规则模型
@@ -87,6 +88,49 @@ public class LogicRule {
 
     public List<Action> getOtherwiseOrEmpty() {
         return otherwise != null ? otherwise : Collections.emptyList();
+    }
+
+    /**
+     * 收集一个条件组里<b>引用到的全部字段名</b>（递归到任意深度）
+     *
+     * <p>🔴 放在这里而不是各调用方各写一份：走的是 {@link ConditionNode} 的双形态结构
+     * （同一个类既当条件又当嵌套组），而这个结构一旦长出第三种形态，
+     * 分散在各处的递归<b>只会有一处被想起来改</b>。漏改的那一处表现为
+     * 「新形态里的字段引用没被核对」—— 校验静默变松，不报错。
+     *
+     * <p>叶子会贡献<b>两个</b>名字：{@code field}（左值），以及当
+     * {@code valueType=FIELD} 时 {@code value} 里装的<b>另一个字段名</b>（右值）。
+     * 漏掉右值的话，「A 必须大于 B」里的 B 写错了一个字母不会被发现，
+     * 而它的表现是这条规则<b>永远判不出来</b>（右值取到 null，
+     * {@code FormValidationGuard} 的「操作数没填就不检查」会把它整条跳过）。
+     *
+     * <p>⚠️ 只管条件树，<b>不</b>管 {@link Action} 里的字段：动作的字段名
+     * 语义上可以是子表明细列、也可以是行作用域下的列名，
+     * 与条件里的「主表字段名」不是同一个命名空间，混在一个集合里会互相误判。
+     *
+     * @param group  条件组，可为 null
+     * @param result 收集到的字段名（本方法只往里加，不清空）
+     */
+    public static void collectReferencedFields(ConditionGroup group, Set<String> result) {
+        if (group == null) {
+            return;
+        }
+        for (ConditionNode node : group.getItemsOrEmpty()) {
+            if (node == null) {
+                continue;
+            }
+            if (node.isGroup()) {
+                collectReferencedFields(node.asGroup(), result);
+                continue;
+            }
+            if (node.getField() != null && !node.getField().isBlank()) {
+                result.add(node.getField());
+            }
+            if (node.getValueTypeOrDefault() == LogicEnums.ValueType.FIELD
+                    && node.getValue() instanceof String refField && !refField.isBlank()) {
+                result.add(refField);
+            }
+        }
     }
 
     /**

@@ -1,9 +1,13 @@
 package cn.enlev.ainb.module.infra.framework.datamodel.core;
 
 import cn.enlev.ainb.framework.common.exception.ServiceException;
+import cn.enlev.ainb.module.infra.framework.datamodel.config.DataModelProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,30 +82,50 @@ public class SqlSafeGuardConventionTest {
     @DisplayName("R5 业务表前缀")
     class TablePrefix {
 
+        /** 🔴 多值（V5 §5.9.1 F2）：平台同时有通用表与启凌智估的台账表，单值前缀下二者只能取其一 */
+        private final List<String> prefixes = List.of("biz_", SqlSafeGuard.QLZG_APP_PREFIX);
+
         @Test
         @DisplayName("带前缀：通过；大小写不敏感")
         void testValid() {
-            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("biz_order", true, "biz_"));
-            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("BIZ_ORDER", true, "biz_"));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("biz_order", true, prefixes));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("BIZ_ORDER", true, prefixes));
+        }
+
+        @Test
+        @DisplayName("🔴 清单里任意一项命中都放行 —— 单值前缀时 qlzg_app_survey 建不出来")
+        void testAnyPrefixInTheListIsAccepted() {
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix(
+                    "qlzg_app_survey", true, prefixes));
+            // 顺序不该有影响：命中判断是 anyMatch，不是「只看第一项」
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix(
+                    "qlzg_app_survey", true, List.of(SqlSafeGuard.QLZG_APP_PREFIX, "biz_")));
         }
 
         @Test
         @DisplayName("🔴 不带前缀：拒绝 —— abc / t1 / yonghubiao 这类名字此前全都合法")
         void testMissingPrefixRejected() {
-            for (String name : new String[]{"abc", "t1", "yonghubiao", "order_main"}) {
+            for (String name : new String[]{"abc", "t1", "yonghubiao", "order_main", "qlzg_case"}) {
                 ServiceException ex = assertThrows(ServiceException.class,
-                        () -> SqlSafeGuard.checkBusinessTablePrefix(name, true, "biz_"),
+                        () -> SqlSafeGuard.checkBusinessTablePrefix(name, true, prefixes),
                         "应当拒绝：" + name);
+                // 🔴 报错里要把【整份清单】说出来，不能只报第一项。
+                //    只报第一项的话，一个拿 qlzg_app_ 建表被拒的人会被指向 biz_，
+                //    照做之后表建成了、归属却错了，而后端两边都放行、没人报错
                 assertTrue(ex.getMessage().contains("biz_"), ex.getMessage());
+                assertTrue(ex.getMessage().contains(SqlSafeGuard.QLZG_APP_PREFIX), ex.getMessage());
             }
         }
 
         @Test
         @DisplayName("关掉开关、或前缀配成空：放行")
         void testDisabled() {
-            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("abc", false, "biz_"));
-            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("abc", true, ""));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("abc", false, prefixes));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("abc", true, List.of()));
             assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("abc", true, null));
+            // 清单里全是空白项 ⟹ 等于没配，不能因为「清单非空」就拒绝一切
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix(
+                    "abc", true, Arrays.asList("", "  ", null)));
         }
 
         @Test
@@ -109,12 +133,77 @@ public class SqlSafeGuardConventionTest {
         void testIndependentFromBlacklist() {
             // system_users 撞黑名单，但它也不带 biz_ 前缀 —— 两道各自都能拦住它
             assertThrows(ServiceException.class,
-                    () -> SqlSafeGuard.checkBusinessTablePrefix("system_users", true, "biz_"));
+                    () -> SqlSafeGuard.checkBusinessTablePrefix("system_users", true, prefixes));
             assertThrows(ServiceException.class,
                     () -> SqlSafeGuard.checkNotFrameworkTable("system_users"));
             // 反过来：biz_ 开头的表过了白名单，黑名单也放它过
-            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("biz_order", true, "biz_"));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("biz_order", true, prefixes));
             assertDoesNotThrow(() -> SqlSafeGuard.checkNotFrameworkTable("biz_order"));
+        }
+
+        /**
+         * 🔴 钉住对 V5 §5.9.2 决策表的那处改判：{@code qlzg_} 【没有】进
+         * {@code SystemTablePolicy.RESERVED_MODULE}。理由写在 {@code SqlSafeGuard.QLZG_APP_PREFIX} 上。
+         *
+         * <p>照那张表字面做的后果是：{@code qlzg_app_survey} 同时命中「必须以此开头」（F2 白名单）
+         * 与「不许以此开头」（黑名单），于是 F2 刚放开的表立刻被拦死 ——
+         * 而两份名单分属两个模块，谁都不会红，只有用户建不出表。
+         */
+        @Test
+        @DisplayName("🔴 qlzg_ 不在框架黑名单里，否则 F2 放开的 qlzg_app_ 会被它自己否掉")
+        void testQlzgIsNotABlacklistedPrefix() {
+            // qlzg_app_survey 两道关都要过：白名单命中 qlzg_app_，黑名单不含 qlzg_
+            assertDoesNotThrow(() -> SqlSafeGuard.checkBusinessTablePrefix("qlzg_app_survey", true, prefixes));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkNotFrameworkTable("qlzg_app_survey"));
+            // 平台表名靠【白名单】拦，不靠黑名单 —— 拦它的错误码是「必须以前缀开头」，
+            // 不是「撞上框架表」。后者会让人去改 SystemTablePolicy，方向是错的
+            ServiceException ex = assertThrows(ServiceException.class,
+                    () -> SqlSafeGuard.checkBusinessTablePrefix("qlzg_case", true, prefixes));
+            assertTrue(ex.getMessage().contains("qlzg_app_"), ex.getMessage());
+            assertDoesNotThrow(() -> SqlSafeGuard.checkNotFrameworkTable("qlzg_case"));
+        }
+    }
+
+    @Nested
+    @DisplayName("🔴 F6 受管但禁物理 DROP 的前缀")
+    class DropForbidden {
+
+        @Test
+        @DisplayName("qlzg_app_ 一律拒；大小写不敏感")
+        void testQlzgAppIsForbidden() {
+            for (String name : new String[]{"qlzg_app_survey", "qlzg_app_", "QLZG_APP_SURVEY"}) {
+                ServiceException ex = assertThrows(ServiceException.class,
+                        () -> SqlSafeGuard.checkTableDroppable(name), "应当拒绝：" + name);
+                assertTrue(ex.getMessage().contains(name), ex.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("🔴 通用 biz_ 表不在禁令里 —— 禁的是「整张都是机构台账」的那一类")
+        void testGenericBusinessTableIsStillDroppable() {
+            assertDoesNotThrow(() -> SqlSafeGuard.checkTableDroppable("biz_order"));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkTableDroppable("test_demo"));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkTableDroppable(null));
+        }
+
+        @Test
+        @DisplayName("🔴 前缀必须完整命中：qlzg_apple_ 不是 qlzg_app_")
+        void testThePrefixIsNotASubstringMatch() {
+            // startsWith 天然满足这条，但它是「qlzg_app 与 qlzg_apple 撞名」时唯一的防线，
+            // 一旦有人把它改成 contains，一张叫 biz_qlzg_app_x 的通用表就会被误禁
+            assertDoesNotThrow(() -> SqlSafeGuard.checkTableDroppable("qlzg_apple_survey"));
+            assertDoesNotThrow(() -> SqlSafeGuard.checkTableDroppable("biz_qlzg_app_survey"));
+        }
+
+        @Test
+        @DisplayName("🔴 禁 DROP 的前缀必须同时在建表白名单里 —— 否则这条禁令守着一个建不出来的表")
+        void testEveryDropForbiddenPrefixIsAlsoInTheDefaultWhitelist() {
+            List<String> defaults = new DataModelProperties().resolveTablePrefixes();
+            for (String forbidden : SqlSafeGuard.DROP_FORBIDDEN_PREFIXES) {
+                assertTrue(defaults.contains(forbidden),
+                        "禁 DROP 的前缀 " + forbidden + " 不在建表白名单 " + defaults
+                                + " 里：机构建不出这种表，那条 DROP 禁令就是空转");
+            }
         }
     }
 

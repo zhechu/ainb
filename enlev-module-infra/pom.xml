@@ -89,6 +89,12 @@
             <artifactId>enlev-spring-boot-starter-monitor</artifactId>
         </dependency>
 
+        <!-- 服务保障相关 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-protection</artifactId> <!-- @RateLimiter：文件上传与 presign 签发端点必须限流（启凌智估方案 §1.9 B11） -->
+        </dependency>
+
         <dependency>
             <groupId>de.codecentric</groupId>
             <artifactId>spring-boot-admin-starter-server</artifactId> <!-- 实现 Spring Boot Admin Server 服务端 -->

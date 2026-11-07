@@ -49,9 +49,28 @@ spring:
         pool-prepared-statements: true # 是否开启 PreparedStatement 缓存
         max-pool-prepared-statement-per-connection-size: 20 # 每个连接缓存的 PreparedStatement 数量
       primary: master
+      # 🔴 L0-1：口令一律走环境变量，不写进本文件（这三份 yaml 是入库的）。
+      #    这里原先明文写着 MYSQL 与 Redis 的生产口令，任何能读到仓库的人都拿到了线上库。
+      #    ⚠️ 换成占位符**不能**把已经泄露过的口令变成没泄露过 —— 它们还在 git 历史里，
+      #       必须另行【轮换】。只改这一处而不去换口令，等于什么都没修。
+      # 🔴 口令刻意【不给默认值】：静默的错默认值比响亮的启动失败贵得多，
+      #       与 AGENT_DOC_ROOT_PATH 留空即抛 AGENT_DOC_ROOT_PATH_MISSING 是同一个取舍。
+      #    ⚠️ 但「不给默认值就会启动失败」这句话【本身不成立】，实测过：
+      #       @ConfigurationProperties 的绑定走 Spring 的 Binder，而 Binder 用的是【宽松】那一支
+      #       占位符解析（resolvePlaceholders）—— 解析不出来不报错，而是把 ${MYSQL_PASSWORD}
+      #       【原样当值】塞进配置对象。于是漏配的表现是：
+      #           Access denied for user 'root'@'localhost' (using password: YES)
+      #       那个 YES 尤其误导：它说的是「确实送了一个非空口令过去」，
+      #       而送过去的正是那 18 个字面量字符 —— 排查方向会整个跑到 MySQL 授权上去。
+      #    🔴 所以「响亮失败」是靠 RequiredConfigEnvironmentPostProcessor 【额外做出来的】，
+      #       不是 Spring 白送的。它在 Bean 创建之前主动 getProperty 一次（那是严格那一支），
+      #       把宽松绑定藏起来的错误提前变成一段列出全部缺失项与 export 写法的报错。
+      #       script/shell/start.sh 在启动 java 之前也会拦一道（但拦不住直接 java -jar 的人）。
+      #       ⚠️ 以后再添无默认值的占位符，记得同步加进那个校验器的 REQUIRED 列表。
+      #    URL 与用户名给了默认值，因为它们不是秘密，且单机部署本来就指向 127.0.0.1。
       datasource:
         master:
-          url: jdbc:mysql://127.0.0.1:3306/ainb-professional-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL Connector/J 8.X 连接的示例
+          url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/ainb-professional-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true} # MySQL Connector/J 8.X 连接的示例
           #          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=true&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true # MySQL Connector/J 5.X 连接的示例
           #          url: jdbc:postgresql://127.0.0.1:5432/ruoyi-vue-pro # PostgreSQL 连接的示例
           #          url: jdbc:oracle:thin:@127.0.0.1:1521:xe # Oracle 连接的示例
@@ -60,8 +79,8 @@ spring:
           #          url: jdbc:kingbase8://127.0.0.1:54321/test  # 人大金仓 KingbaseES 连接的示例
           #          url: jdbc:postgresql://127.0.0.1:5432/postgres # OpenGauss 连接的示例
           #          url: jdbc:postgresql://127.0.0.1:5866/ruoyi-vue-pro # 瀚高 HighGo 连接的示例
-          username: root
-          password: xpy@123456@XPY
+          username: ${MYSQL_USERNAME:root}
+          password: ${MYSQL_PASSWORD}
           #          username: sa # SQL Server 连接的示例
           #          password: Enlev@2024 # SQL Server 连接的示例
           #          username: SYSDBA # DM 连接的示例
@@ -70,11 +89,13 @@ spring:
           #          password: Enlev@2024 # OpenGauss 连接的示例
           #          username: root # 瀚高 HighGo 连接的示例
           #          password: 123456 # 瀚高 HighGo 连接的示例
-        slave: # 模拟从库，可根据自己需要修改
+        slave: # 模拟从库。刻意与主库共用同一组环境变量：单机部署本来就没有从库，
+          #      而 lazy: true 意味着不给它派活就压根不会去连。
+          #      真有独立从库时改这里（别新建一套 SLAVE_* 变量，那会多出一组没人记得配的开关）
           lazy: true # 开启懒加载，保证启动速度
-          url: jdbc:mysql://127.0.0.1:3306/ainb-professional-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
-          username: root
-          password: xpy@123456@XPY
+          url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/ainb-professional-init?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true}
+          username: ${MYSQL_USERNAME:root}
+          password: ${MYSQL_PASSWORD}
 #        tdengine: # IoT 数据库（需要 IoT 物联网再开启噢！）
 #          lazy: true # 开启懒加载，保证启动速度
 #          url: jdbc:TAOS-WS://127.0.0.1:6041/ruoyi_vue_pro?varcharAsString=true&enableAutoReconnect=true # 参见：https://t.zsxq.com/qaX9c，开启 TDengine WebSocket 自动重连
@@ -87,10 +108,24 @@ spring:
   # Redis 配置。Redisson 默认的配置足够使用，一般不需要进行调优
   data:
     redis:
-      host: 127.0.0.1 # 地址
-      port: 6379 # 端口
-      database: 0 # 数据库索引
-      password: xpy@654321@XPY # 密码，建议生产环境开启
+      host: ${REDIS_HOST:127.0.0.1} # 地址
+      port: ${REDIS_PORT:6379} # 端口
+      database: ${REDIS_DATABASE:0} # 数据库索引
+      # 🔴 L0-1：口令走环境变量，不写进本文件（它入库）。原先这里是明文的生产 Redis 口令。
+      #    与 MYSQL_PASSWORD 同样【不给默认值】：漏配就启动失败，而不是静默地按「无口令」去连。
+      #    ⚠️ 这个「启动失败」同样是 RequiredConfigEnvironmentPostProcessor 做出来的，
+      #       不是 Binder 白送的 —— 判据与完整解释见上面 MYSQL_PASSWORD 那段。
+      #    🔴 显式给 REDIS_PASSWORD=（空值）是合法的：空值是「已设置」，能通过校验，
+      #       内网确实没设口令的 Redis 就该这么配 —— 那是个有意识的决定，
+      #       而「忘了配」和它在数据上无法区分，所以宁可让后者响亮地失败。
+      #    ⚠️ 但「空串 = 无口令」这个语义【不是白来的】：Redisson 的自动配置把
+      #       RedisProperties#getPassword() 不加判断地塞进 Config#setPassword，
+      #       而握手时判的是 password != null，于是空串照样发 AUTH ""，
+      #       被没设口令的 Redis 拒绝：ERR Client sent AUTH, but no password is set。
+      #       （Spring Boot 自己的 Lettuce 走 hasText，空串等于没配 —— 换客户端不该换语义。）
+      #       归一在 EnlevRedisAutoConfiguration#blankRedisPasswordCustomizer 里做，
+      #       实测过：没有它，本文件配成这样是【起不来】的。
+      password: ${REDIS_PASSWORD}
 
 --- #################### 定时任务相关配置 ####################
 
@@ -151,58 +186,82 @@ lock4j:
 
 # Actuator 监控端点的配置项
 management:
+  # 🔴 L0-6：管理端点单独占一个端口。价值不在「换个端口」，而在于换端口之后
+  #    Spring Boot 会起一个独立的管理上下文，主端口那套 Spring Security 过滤器链压根不覆盖它 ——
+  #    于是 48081 可以只在内网开放，由防火墙或 docker 的端口映射（不写 48081:48081 就等于没暴露）
+  #    来兜，而不是指望 SecurityConfiguration 里那句 /actuator/** permitAll 收得够紧。
+  #    ⚠️ 连带影响，改这里必须一起改：健康检查要打 48081（script/shell/deploy.sh 已同步），
+  #       Dockerfile 也 EXPOSE 了两个端口。
+  server:
+    port: 48081
   endpoints:
     web:
       base-path: /actuator # Actuator 提供的 API 接口的根目录。默认为 /actuator
       exposure:
-        include: '*' # 需要开放的端点。默认值只打开 health 和 info 两个端点。通过设置 * ，可以开放所有端点。
+        # 🔴 原来是 '*'，那不是「方便」，是把 /actuator/env 和 /actuator/heapdump 开到了公网：
+        #    env 列出全部生效配置，heapdump 更彻底 —— 整个堆的快照，
+        #    内存里的 token、口令、身份证号、评估报告正文全在里面，下载一个文件就够。
+        #    ⚠️ 别以为「Spring Boot 会脱敏」：它只按 key 名匹配一份内置名单
+        #    （password、secret、token 等），而 L0-1 之后本仓用的是
+        #    MYSQL_PASSWORD / REDIS_PASSWORD 这类名字，命中与否取决于版本，不能拿它当防线。
+        #    只留两个：health 给探活与部署脚本（script/shell/deploy.sh），info 给构建信息。
+        #    🔴 这里【刻意没有 prometheus】。micrometer-registry-prometheus 在
+        #       enlev-spring-boot-starter-monitor/pom.xml:68 是 <optional>true</optional>，
+        #       而 optional 依赖【不传递】，所以它压根没进 enlev-server.jar（实测
+        #       `unzip -l target/enlev-server.jar | grep micrometer` 只有 core/commons/observation）。
+        #       把它写进 include 只会在抓取时拿到
+        #       {"code":404,"msg":"请求地址不存在:actuator/prometheus","data":null} ——
+        #       而本应用对【所有】错误都返回 HTTP 200（真实码在 body 的 code 字段里，
+        #       这是上游 yudao 的约定，前端 axios 拦截器依赖它），所以 curl -w %{http_code}
+        #       看着一切正常。这正是 L0-6 要消灭的「配了但不生效」。
+        #    ⚠️ 真要开指标抓取，两步一起做，缺一步都还是 404：
+        #         ① enlev-server/pom.xml 显式声明 io.micrometer:micrometer-registry-prometheus；
+        #         ② 把 prometheus 加回下面这行 include。
+        #       并且先想清楚：48081 是【不鉴权】的，指标里有 URI 模板、连接池水位、
+        #       JVM 各内存区、logback 错误计数 —— 只对内网开放时才值得开。
+        #    🔴 要临时开别的端点，给 MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE 环境变量，
+        #       别把 '*' 写回这份入库的文件。
+        include: health,info
 
-# Spring Boot Admin 配置项
-spring:
-  boot:
-    admin:
-      # Spring Boot Admin Client 客户端的相关配置
-      client:
-        url: http://127.0.0.1:${server.port}/${spring.boot.admin.context-path} # 设置 Spring Boot Admin Server 地址
-        instance:
-          service-host-type: IP # 注册实例时，优先使用 IP [IP, HOST_NAME, CANONICAL_HOST_NAME]
-        username: admin
-        password: admin
-      # Spring Boot Admin Server 服务端的相关配置
-      context-path: /admin # 配置 Spring
-      # 允许嵌入 iframe 的域名（支持通配符），实际部署时，可以改为 "'self' [你的公网域名]"
-      frame-ancestors: "'self' localhost localhost:48080 127.0.0.1 127.0.0.1:48080"
-
-# 日志文件配置
+# 🔴 L0-8 在这一块上的结论被【实测推翻】了，整块删除。原因：
+#    Spring Boot Admin 的两个 starter 都是 <optional>true</optional> ——
+#      · spring-boot-admin-starter-server 在 enlev-module-infra/pom.xml:98
+#      · spring-boot-admin-starter-client 在 enlev-spring-boot-starter-monitor/pom.xml:73
+#    optional 依赖【不传递】，所以两个都没进 enlev-server.jar
+#    （实测 `unzip -l target/enlev-server.jar | grep -i codecentric` 为空）。连带后果：
+#      · AdminServerConfiguration 上的 @ConditionalOnClass(...AdminServerProperties) 为假，
+#        那个 @Order(1) 的 SecurityFilterChain（表单登录 + HTTP Basic）【从来没有被注册过】。
+#        所以「/admin 跑在 48080 上、由独立链保护、口令是 admin/admin」这个描述，
+#        只有最后半句曾经成立过（配置在 yaml 里），前半句是错的。
+#      · /admin/** 落回主 token 链：实测 /admin/、/admin/login、/admin/applications 一律
+#        {"code":401,"msg":"账号未登录"}，带不带 Basic 口令都一样 —— 没有登录页可进。
+#      · 于是这一整块 spring.boot.admin.* 是【死配置】，ADMIN_SERVER_PASSWORD 是【死环境变量】。
+#        留着它，等于让运维以为有个能登录的监控台、并为此去配一个没人读的口令。
+#    ⚠️ 真要用 SBA，不是「把配置加回来」这么简单：
+#         ① 两个 starter 去掉 <optional>（或在 enlev-server/pom.xml 显式声明）；
+#         ② 把本块配置加回来，password 重新写成无默认值的 ${ADMIN_SERVER_PASSWORD}，
+#            并同步加回 RequiredConfigEnvironmentPostProcessor.REQUIRED 与 start.sh 的 MANDATORY_PROD；
+#         ③ 单独走一遍安全评审 —— 那是在【业务端口 48080】上开一个从未运行过的鉴权 UI，
+#            进去能看实例列表、在线改日志级别、抓线程与堆快照（堆里有 token 与全部配置）。
+#       另注意 AdminServerConfiguration:35 的 @Value("${spring.boot.admin.context-path:''}")，
+#       它的默认值是【两个单引号字符】而不是空串，context-path 缺配时会生成 "''/**" 这样的
+#       securityMatcher —— 启用前先把这个默认值修掉。
+# 日志配置
 logging:
-  file:
-    name: ${user.home}/logs/${spring.application.name}.log # 日志文件名，全路径
+  # 🔴 K6：logging.file.name 在公共的 application.yaml 里，但只有 local / filelog 两个 profile
+  #    会拿它去建 FILE appender。prod 默认【只往 stdout 写】——容器里 ${user.home} 落在可写层，
+  #    日志随容器删除一起消失，而同一行还会被 docker 的 json-log 再收一遍。
+  #    裸机 jar 部署想要滚动日志文件，就显式加 filelog：--spring.profiles.active=prod,filelog。
   level:
-    # 配置自己写的 MyBatis Mapper 打印日志
-    cn.enlev.ainb.module.bpm.dal.mysql: debug
-    cn.enlev.ainb.module.infra.dal.mysql: debug
-    cn.enlev.ainb.module.infra.dal.mysql.logger.ApiErrorLogMapper: INFO # 配置 ApiErrorLogMapper 的日志级别为 info，避免和 GlobalExceptionHandler 重复打印
-    cn.enlev.ainb.module.infra.dal.mysql.job.JobLogMapper: INFO # 配置 JobLogMapper 的日志级别为 info
-    cn.enlev.ainb.module.infra.dal.mysql.file.FileConfigMapper: INFO # 配置 FileConfigMapper 的日志级别为 info
-    cn.enlev.ainb.module.pay.dal.mysql: debug
-    cn.enlev.ainb.module.pay.dal.mysql.notify.PayNotifyTaskMapper: INFO # 配置 PayNotifyTaskMapper 的日志级别为 info
-    cn.enlev.ainb.module.system.dal.mysql: debug
-    cn.enlev.ainb.module.system.dal.mysql.sms.SmsChannelMapper: INFO # 配置 SmsChannelMapper 的日志级别为 info
-    cn.enlev.ainb.module.tool.dal.mysql: debug
-    cn.enlev.ainb.module.member.dal.mysql: debug
-    cn.enlev.ainb.module.trade.dal.mysql: debug
-    cn.enlev.ainb.module.promotion.dal.mysql: debug
-    cn.enlev.ainb.module.statistics.dal.mysql: debug
-    cn.enlev.ainb.module.crm.dal.mysql: debug
-    cn.enlev.ainb.module.erp.dal.mysql: debug
-    cn.enlev.ainb.module.mes.dal.mysql: debug
-    cn.enlev.ainb.module.wms.dal.mysql: debug
-    cn.enlev.ainb.module.iot.dal.mysql: debug
-    cn.enlev.ainb.module.iot.dal.tdengine: DEBUG
-    cn.enlev.ainb.module.iot.service.rule: debug
-    cn.enlev.ainb.module.ai.dal.mysql: debug
-    cn.enlev.ainb.module.im.dal.mysql: debug
-    org.springframework.context.support.PostProcessorRegistrationDelegate: ERROR # TODO 芋艿：先禁用，Spring Boot 3.X 存在部分错误的 WARN 提示
+    # 🔴 prod 一律不开 Mapper 的 debug。原先这里和 local / dev 逐字节相同，
+    #    把 20+ 个包的 SQL 全打开了 —— 那意味着每一条 SQL 连同【绑定参数】都会落进日志，
+    #    而本系统的参数里有身份证号、手机号、评估标的地址这类个人信息。
+    #    日志一旦外发（采集器、工单附件、一张截图）就是数据泄露，且比接口越权更难追责：
+    #    接口有访问日志，日志文件被拷走没有。
+    #    dev / local 保留 debug 是因为那是开发机，这是两者唯一该有的差别。
+    #    要临时排查线上 SQL：用 Druid 监控台（/druid/*，口令走 DRUID_STAT_VIEW_* 环境变量，
+    #    别写进这份入库的 yaml），或临时给【单个】Mapper 加一行 debug，别整包打开。
+    org.springframework.context.support.PostProcessorRegistrationDelegate: ERROR # 先禁用，Spring Boot 3.X 存在部分错误的 WARN 提示
 
 debug: false
 
@@ -246,10 +305,6 @@ enlev:
     #    就能以 userId=1 超管通过 TokenAuthenticationFilter.mockLoginUser，不要密码也不要 Redis token。
     #    TokenAuthenticationFilter 的注释自己写着「在线上环境下，一定要关闭该功能！！！」
     mock-enable: false
-  pay:
-    order-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/order # 支付渠道的【支付】回调地址
-    refund-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/refund # 支付渠道的【退款】回调地址
-    transfer-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/transfer # 支付渠道的【转账】回调地址
   access-log: # 访问日志的配置项
     enable: false
   demo: false # 关闭演示模式

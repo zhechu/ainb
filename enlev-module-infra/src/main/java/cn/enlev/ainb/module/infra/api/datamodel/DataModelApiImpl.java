@@ -116,7 +116,7 @@ public class DataModelApiImpl implements DataModelApi {
         // LIKE '%%   %%'（查不到任何东西）。在这里归一化掉，不把口径押在下游的实现上。
         String kw = StrUtil.trimToNull(keyword);
         // 🔴 keyword 的语义是「表名 **或** 表注释」，而底层 getDatabaseTableList 的两个条件
-        //    是 AND（TableMetaReader:138-145 各拼一个 LIKE）。把同一个 keyword 同时传进去
+        //    是 AND（TableMetaReader#getTableList 各拼一个 LIKE）。把同一个 keyword 同时传进去
         //    会得到「名字和注释都含它」，比只按表名还窄 ⟹ 只能拆成两次查、按表名去重合并。
         //
         //    为什么非得支持注释：调用方是 LLM，它拿到的是中文需求，于是按中文语义词搜表（「设备」），
@@ -243,7 +243,11 @@ public class DataModelApiImpl implements DataModelApi {
         // 🔴 一律从既有来源取，不在这里重新写一份字面量。
         //    这个方法存在的全部意义就是「规则只有一份」，
         //    如果它自己抄一份常量，那就白做了
-        dto.setTablePrefix(dataModelProperties.getTablePrefix());
+        List<String> tablePrefixes = dataModelProperties.resolveTablePrefixes();
+        dto.setTablePrefixes(tablePrefixes);
+        // 清单为空 ⟹ 白名单被关掉了（table-prefix-enforced=false 或前缀配空），
+        // 此时给 null 而不是硬凑一个 "biz_"：调用方看到 null 就知道不该按前缀提建议
+        dto.setSuggestedTablePrefix(tablePrefixes.isEmpty() ? null : tablePrefixes.get(0));
         dto.setIdentifierPattern(SqlSafeGuard.snakeCasePattern());
         dto.setStringMaxLength(MysqlDdlBuilder.STRING_MAX_LENGTH);
         dto.setStringDefaultLength(MysqlDdlBuilder.STRING_DEFAULT_LENGTH);

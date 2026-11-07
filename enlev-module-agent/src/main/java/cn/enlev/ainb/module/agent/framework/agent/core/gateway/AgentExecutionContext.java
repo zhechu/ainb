@@ -5,10 +5,7 @@ import cn.enlev.ainb.framework.security.core.util.SecurityFrameworkUtils;
 import cn.enlev.ainb.framework.tenant.core.context.TenantContextHolder;
 import lombok.Getter;
 import lombok.ToString;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
 
-import java.util.Collections;
 import java.util.function.Supplier;
 
 /**
@@ -157,47 +154,26 @@ public class AgentExecutionContext {
         Long previousTenantId = TenantContextHolder.getTenantId();
         Boolean previousIgnore = TenantContextHolder.isIgnore();
         try {
-            // 🔴 刻意不用 TenantUtils.execute(tenantId, Callable)：
-            // 它在 catch 里把所有异常<b>包装成 RuntimeException</b>（TenantUtils#execute）。
-            // 那会毁掉两件事：
-            //   ① ServiceException 被包装后，全局异常处理器认不出来，
-            //      用户看到的是「系统异常」而不是「您没有执行该操作的权限：…」
-            //   ② AI 的自修正依赖准确的错误信息，包装后拿到的是一层无意义的外壳
-            // 所以这里自己管理租户上下文 —— 逻辑与 TenantUtils 一致，只是不吞掉异常类型。
+            // 🔴 这里自己管上下文、不用 TenantUtils.execute(tenantId, Callable)，
+            //    理由是「两件事必须原子地一起做」，不是 TenantUtils 有毛病：
+            //    本方法除了租户，还要把<b>登录用户</b>也换成快照里的那一个。
+            //    拆成「TenantUtils 管租户 + 另外几句管用户」就会留下一个
+            //    「租户已是新的、用户还是旧的」中间态，而 @PreAuthorize 与数据权限
+            //    恰好同时读这两者 —— 那一刻得出的鉴权结论谁也对不上。
+            //    ⚠️ 历史上这里还写过第二条理由：TenantUtils 曾把 Callable 抛出的
+            //    所有异常一律包成 RuntimeException，害得 ServiceException 认不出来。
+            //    那个缺陷已经在根上修掉了（见 TenantUtilsTest），<b>别把旧理由抄回来</b>。
             TenantContextHolder.setTenantId(tenantId);
             TenantContextHolder.setIgnore(false);
-            setLoginUserWithoutRequest(loginUser);
+            SecurityFrameworkUtils.setLoginUser(loginUser);
             return action.get();
         } finally {
-            // 还原调用方原本的身份：有就塞回去，没有就清掉。
-            // 用 SecurityContextHolder.clearContext() 而不是 setLoginUser(null, ...) ——
-            // 后者会构造一个 principal 为 null 的 Authentication 塞进去，那不是「没有身份」
+            // 还原调用方原本的身份：有就塞回去，没有就清掉
+            // （null 那一支由 setLoginUser(LoginUser) 自己处理，见它的注释）
             TenantContextHolder.setTenantId(previousTenantId);
             TenantContextHolder.setIgnore(previousIgnore);
-            if (previousUser != null) {
-                setLoginUserWithoutRequest(previousUser);
-            } else {
-                SecurityContextHolder.clearContext();
-            }
+            SecurityFrameworkUtils.setLoginUser(previousUser);
         }
-    }
-
-    /**
-     * 把登录用户塞进 SecurityContext，<b>不依赖 HttpServletRequest</b>
-     *
-     * ⚠️ 不能直接用 {@code SecurityFrameworkUtils.setLoginUser(user, null)}：
-     * 它内部走 {@code WebAuthenticationDetailsSource.buildDetails(request)}，
-     * 而后者会读 {@code request.getRemoteAddr()} —— 传 null 直接 NPE。
-     *
-     * <p>那个方法隐含假设「设置身份这件事总发生在一次 HTTP 请求里」，
-     * 而 agent 的执行恰恰可能落在与请求无关的线程上。
-     * details 里只有 IP 与 sessionId，异步执行本来也没有，省掉不影响
-     * {@code getLoginUser()} / {@code getLoginUserId()} —— 它们只读 principal。
-     */
-    private static void setLoginUserWithoutRequest(LoginUser loginUser) {
-        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
-                loginUser, null, Collections.emptyList());
-        SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 
     /**

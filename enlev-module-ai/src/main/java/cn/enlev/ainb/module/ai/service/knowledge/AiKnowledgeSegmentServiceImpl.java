@@ -354,7 +354,8 @@ public class AiKnowledgeSegmentServiceImpl implements AiKnowledgeSegmentService 
             //    修法是在这行补 .withModel(<配置里的模型名>)，但「模型名从哪来」是个待定决策：
             //    本项目其余地方的模型一律存在 ai_model 表里按知识库选（type=6 就是重排序），
             //    只有这条走 Spring 的 yaml 自动配置。两条口径该统一到哪边，不由这次改动决定。
-            //    当前 spring.ai.model.rerank=false（application.yaml:190），rerankModel 恒为 null，
+            //    当前 spring.ai.model.rerank=false（配在 enlev-server 的 application.yaml 里），
+            //    rerankModel 恒为 null，
             //    本分支进不来 —— 所以它是雷而不是火。谁要开启 rerank，先把上面这句决策做掉。
             RerankResponse rerankResponse = rerankModel.call(new RerankRequest(reqBO.getContent(), documents,
                     DashScopeRerankOptions.builder().withTopN(topK).build()));

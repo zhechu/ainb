@@ -18,6 +18,7 @@
         <module>enlev-module-bpm</module>
         <module>enlev-module-ai</module>
         <module>enlev-module-agent</module>
+        <module>enlev-module-qlzg</module>
     </modules>
 
     <name>${project.artifactId}</name>

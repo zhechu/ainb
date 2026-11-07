@@ -6,11 +6,13 @@ import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.common.pojo.PageResult;
 import cn.enlev.ainb.framework.common.util.object.BeanUtils;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelColumnSaveReqVO;
+import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelDataPageReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelIndexSaveReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelLogPageReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelPageReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelSaveReqVO;
 import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelStructureRespVO;
+import cn.enlev.ainb.module.infra.controller.admin.datamodel.vo.DataModelTablePrefixRespVO;
 import cn.enlev.ainb.module.infra.dal.dataobject.datamodel.DataModelDO;
 import cn.enlev.ainb.module.infra.dal.dataobject.datamodel.DataModelLogDO;
 import cn.enlev.ainb.module.infra.dal.mysql.datamodel.DataModelLogMapper;
@@ -69,6 +71,12 @@ public class DataModelServiceImpl implements DataModelService {
     private JdbcTemplate jdbcTemplate;
     @Resource
     private DataModelProperties dataModelProperties;
+    /**
+     * 🔴 F1 的收口点：表数据预览一律走它，本类不再自己拼 SQL 读业务表。
+     * 依赖是单向的（DataModelDataServiceImpl 只依赖 DataModelMapper 与 JdbcTemplate），不成环。
+     */
+    @Resource
+    private DataModelDataService dataModelDataService;
 
     private TableMetaReader metaReader() {
         return new TableMetaReader(jdbcTemplate);
@@ -387,6 +395,11 @@ public class DataModelServiceImpl implements DataModelService {
             return;
         }
 
+        // 🔴 F6：受管前缀（qlzg_app_）禁物理 DROP。放在「有数据需确认」之前 ——
+        //    那条的文案是「确认请勾选我已知晓风险」，而本条【勾什么都过不去】；
+        //    先问确认再拒绝，等于让用户白确认一次，前端还会照着关键字弹第二个框
+        SqlSafeGuard.checkTableDroppable(tableName);
+
         // 要删真实表：有数据需确认
         TableMetaReader reader = metaReader();
         if (reader.existsTable(tableName)) {
@@ -502,6 +515,20 @@ public class DataModelServiceImpl implements DataModelService {
     }
 
     @Override
+    public DataModelTablePrefixRespVO getTablePrefixRules() {
+        DataModelTablePrefixRespVO vo = new DataModelTablePrefixRespVO();
+        // 🔴 三个值全部取自既有来源，一个都不在这里写字面量：
+        //    businessPrefixes 与 tablePrefixEnforced 就是 validateCreateConvention 传给
+        //    SqlSafeGuard.checkBusinessTablePrefix 的那两个参数（同一个 dataModelProperties 实例、
+        //    同一个归一化方法），dropForbiddenPrefixes 就是 checkTableDroppable 比对的那一份常量。
+        //    这个出口存在的全部意义是「规则只有一份」，自己抄一份常量就等于白做。
+        vo.setBusinessPrefixes(dataModelProperties.resolveTablePrefixes());
+        vo.setTablePrefixEnforced(dataModelProperties.getTablePrefixEnforced());
+        vo.setDropForbiddenPrefixes(SqlSafeGuard.DROP_FORBIDDEN_PREFIXES);
+        return vo;
+    }
+
+    @Override
     public List<String> previewDdl(DataModelSaveReqVO saveReqVO) {
         List<TableColumnModel> columns = convertColumns(saveReqVO.getColumns());
         validateColumnList(columns);
@@ -544,23 +571,20 @@ public class DataModelServiceImpl implements DataModelService {
 
     @Override
     public PageResult<Map<String, Object>> getTableDataPage(Long id, Integer pageNo, Integer pageSize) {
-        DataModelDO dataModel = validateDataModelExists(id);
-        String tableName = dataModel.getTableName();
-        // 表名来自已登记的模型，且再过一次校验
-        SqlSafeGuard.checkTableName(tableName);
-        TableMetaReader reader = metaReader();
-        if (!reader.existsTable(tableName)) {
-            throw exception(DATA_MODEL_TABLE_NOT_EXISTS, tableName);
-        }
-        long total = reader.countRows(tableName);
-        if (total == 0) {
-            return PageResult.empty();
-        }
-        // LIMIT 的值用占位符，不拼接
-        int offset = (pageNo - 1) * pageSize;
-        List<Map<String, Object>> list = jdbcTemplate.queryForList(
-                "SELECT * FROM " + SqlSafeGuard.wrap(tableName) + " LIMIT ?, ?", offset, pageSize);
-        return new PageResult<>(list, total);
+        // 🔴 F1：这里原来是手写的 "SELECT * FROM `x` LIMIT ?, ?" 加 reader.countRows(x)，
+        //    只过了一道 checkTableName —— 既不校验受管表，也不拼 tenant_id / deleted 条件。
+        //    动态表走 JdbcTemplate，完全绕开 MyBatis 的拦截器链，租户隔离与逻辑删除全靠
+        //    DynamicSqlExecutor 手工补齐；绕开它就等于把别的租户的行一起预览出来
+        //    （持有 infra:data-model:query 的任意租户用户都能读到），total 也是全租户的总数。
+        //
+        //    修法不是给这段 SQL 补条件，而是把它删掉：DataModelDataService#getDataPage
+        //    已经是同一件事的安全实现（模型登记校验 + 受管表白名单 + 租户 + 逻辑删除 + 排序白名单）。
+        //    留两份实现，迟早有人改了安全的那份、漏了不安全的那份 —— 这次就是这么漏的。
+        DataModelDataPageReqVO pageReqVO = new DataModelDataPageReqVO();
+        pageReqVO.setModelId(id);
+        pageReqVO.setPageNo(pageNo);
+        pageReqVO.setPageSize(pageSize);
+        return dataModelDataService.getDataPage(pageReqVO);
     }
 
     @Override
@@ -598,7 +622,22 @@ public class DataModelServiceImpl implements DataModelService {
         SqlSafeGuard.checkTableNameSnakeCase(tableName, dataModelProperties.getSnakeCaseEnforced());
         // R5 业务表前缀。与 checkNotFrameworkTable 的黑名单是两道独立关卡，都要过
         SqlSafeGuard.checkBusinessTablePrefix(tableName,
-                dataModelProperties.getTablePrefixEnforced(), dataModelProperties.getTablePrefix());
+                dataModelProperties.getTablePrefixEnforced(), dataModelProperties.resolveTablePrefixes());
+        // R9 系统列策略：新建一律 TENANT（F4）
+        //
+        // 🔴 放在这里而不是 createDataModel，是因为本方法同时被 previewDdl 调用 ——
+        //    「预览能过、保存被拒」与「预览被拒、保存能过」是同一类错误，与 getTablePrefixRules
+        //    那条「规则只有一份、这里一个字面量都不写」是同一个原则；
+        //    而 V5 §11.9.1 对规则引擎提的同一条要求（preview 与 commit 必须同源）在这里同样成立。
+        // ⚠️ profileOf 对 null / 空白 / 认不出的值一律回落 TENANT，那是【安全】的那一侧：
+        //    回落的结果是一张有 tenant_id 的表。真正危险的只有显式选了 GLOBAL / LEGACY，
+        //    所以这里判的是「归一化之后不是 TENANT」，而不是「原始串不等于 TENANT」——
+        //    后者会把一个安全的手滑（"tenant"）报成错误，而放过一个危险的默认。
+        SystemColumnProfileEnum profile = SystemColumnProfileEnum.profileOf(reqVO.getSystemColumnProfile());
+        if (profile != SystemColumnProfileEnum.TENANT) {
+            throw exception(DATA_MODEL_SYSTEM_COLUMN_PROFILE_NOT_ALLOWED,
+                    profile.getProfile(), profile.getDescription());
+        }
         // R8 表注释质量
         if (!SqlSafeGuard.isMeaningfulComment(reqVO.getTableComment(), tableName)) {
             throw exception(DATA_MODEL_TABLE_COMMENT_INVALID, reqVO.getTableComment());

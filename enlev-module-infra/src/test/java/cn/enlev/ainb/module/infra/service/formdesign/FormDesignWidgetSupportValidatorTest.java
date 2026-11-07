@@ -69,8 +69,8 @@ public class FormDesignWidgetSupportValidatorTest extends BaseMockitoUnitTest {
         // 原先这里断言「放过」，理由是「契约可能尚未覆盖某个新控件，不该把用户卡在发布环节」。
         //
         // 反转的理由：代价不对等。放过换来的好处是「新控件没登记时也能先发布」，
-        // 而新控件没登记本身就是该修的缺陷（WidgetContractRegistryTest 与
-        // form-widget-contract-sync 两道一致性测试就是干这个的）；
+        // 而新控件没登记本身就是该修的缺陷（后端 WidgetContractRegistryTest 守规范副本自身合法，
+        // 前端 FormWidgets/contracts/contractSync.spec.ts 守前后端两份副本一致）；
         // 代价却是 type 写错一个字母就静默通过 —— 脚本生成、接口直传、导入历史配置都可能，
         // 运行时既渲染不出来也存不进库，全程不报错，正是本子系统最难反查的那类缺陷。
         ServiceException ex = assertThrows(ServiceException.class,

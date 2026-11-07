@@ -1,0 +1,41 @@
+# 行尾纪律
+#
+# 这个仓库开着 core.autocrlf=true，而此前【没有】.gitattributes。后果是：git 对象里存 LF，
+# Windows 工作区里全是 CRLF。对 Java / yaml / vue 这类文件，那只是编辑器里的一点噪音；
+# 但下面这几类是硬故障，而且故障现象完全不指向行尾：
+#
+#   *.sh        bash 读到 `#!/bin/bash\r` 会报 `bad interpreter` 或
+#               `$'\r': command not found`，一堆莫名其妙的错，没人会想到是行尾。
+#   Dockerfile  行尾的 \r 会黏在续行符 `\` 后面，于是 `\` 不再是续行，
+#               多行指令从第二行起被当成新指令解析。
+#   .dockerignore / .gitignore
+#               🔴 模式匹配是【逐字】比的：`target/*\r` 匹配不到任何东西，
+#               于是排除规则整份静默失效 —— 而失效的表现是「构建上下文变大了」，
+#               不是报错。本仓的 .dockerignore 挡的是 _logs/（里面有注入实测的
+#               ZWSP/RLO 原始载荷）、*.log、以及 uniapp 的 private*.key 签名私钥，
+#               静默失效等于把密钥发给 docker daemon。
+#
+# 🔴 这里【刻意只钉这几类】，没有写 `* text=auto`：
+#    全仓规范化会一次性改掉几千个文件的行尾，diff 里什么都看不见，
+#    而任何一处「把二进制当文本」的误判都会静默损坏文件（jar、png、xlsx、字体）。
+#    要扩范围就一类一类加，并单独提交。
+
+*.sh           text eol=lf
+*.bash         text eol=lf
+Dockerfile     text eol=lf
+Dockerfile-*   text eol=lf
+.dockerignore  text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# 二进制：显式声明，免得哪天有人加了 `* text=auto` 之后被当文本处理
+*.jar          binary
+*.png          binary
+*.jpg          binary
+*.gif          binary
+*.ico          binary
+*.xlsx         binary
+*.xls          binary
+*.woff         binary
+*.woff2        binary
+*.ttf          binary

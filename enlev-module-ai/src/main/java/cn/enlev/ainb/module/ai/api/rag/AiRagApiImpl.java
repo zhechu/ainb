@@ -48,7 +48,8 @@ public class AiRagApiImpl implements AiRagApi {
      *
      * ai 模块内部本就存在一圈循环依赖：{@code AiKnowledgeSegmentServiceImpl} 与
      * {@code AiKnowledgeDocumentServiceImpl} 互相注入，后者靠 {@code @Lazy} 打破
-     * （见 {@code AiKnowledgeSegmentServiceImpl:78}）。
+     * （见 {@code AiKnowledgeSegmentServiceImpl} 里 {@code knowledgeDocumentService}
+     * 那个字段上的 {@code @Lazy}）。
      *
      * <p>本类若用普通注入，会在那个循环<b>还没完成包装</b>时把 raw 实例取走，
      * Spring 直接拒绝启动：「has been injected into other beans in its raw version

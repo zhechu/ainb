@@ -211,8 +211,11 @@ public class NavNodeServiceImpl implements NavNodeService {
     /**
      * 权限命中判定：{@code permissions} 为空 = 不设门槛；否则任一命中即可见
      *
-     * <p>沿用移动端 {@code MenuItem.permissions} 的「任一命中」语义（{@code index.ts:90-96}），
-     * 故这里是 OR 而非 AND
+     * <p>「任一命中」与移动端 {@code useAccess.ts} 的 {@code hasAccessByCodes} 同一口径
+     * （那边是取交集后判非空），故这里是 OR 而非 AND。
+     *
+     * <p>⚠️ 别去移动端 {@code MenuItem.permissions} 找这个语义 —— 那个字段自己标着
+     * 「保留字段，服务端已过滤，前端不再使用」，压根没有判定逻辑。
      */
     private boolean permissionsMatch(String permissions, Set<String> allowedPermissions) {
         if (StrUtil.isBlank(permissions)) {

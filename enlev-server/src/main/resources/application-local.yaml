@@ -154,54 +154,41 @@ management:
     web:
       base-path: /actuator # Actuator 提供的 API 接口的根目录。默认为 /actuator
       exposure:
+        # local 【刻意保留 '*' 】：开发时确实要靠 /actuator/env 看「到底哪份配置生效了」，
+        # 收窄了这个排障手段就没了。dev / prod 都已收成 health,info,prometheus。
+        # ⚠️ 代价：服务默认监 0.0.0.0，局域网内其他机器能拿到你本机的 /actuator/heapdump
+        #    （堆快照里有 token 与全部配置）。公共开发机 / 共享虚拟机上跑请收窄，
+        #    或给 server.address 绑 127.0.0.1。这与下面 mock-enable 那条是同一类风险。
         include: '*' # 需要开放的端点。默认值只打开 health 和 info 两个端点。通过设置 * ，可以开放所有端点。
 
-# Spring Boot Admin 配置项
-spring:
-  boot:
-    admin:
-      # Spring Boot Admin Client 客户端的相关配置
-      client:
-        url: http://127.0.0.1:${server.port}/${spring.boot.admin.context-path} # 设置 Spring Boot Admin Server 地址
-        instance:
-          service-host-type: IP # 注册实例时，优先使用 IP [IP, HOST_NAME, CANONICAL_HOST_NAME]
-        username: admin
-        password: admin
-      # Spring Boot Admin Server 服务端的相关配置
-      context-path: /admin # 配置 Spring
-      # 允许嵌入 iframe 的域名（支持通配符），实际部署时，可以改为 "'self' [你的公网域名]"
-      frame-ancestors: "'self' localhost localhost:48080 127.0.0.1 127.0.0.1:48080"
-
-# 日志文件配置
+# 🔴 这里原先有一整块 spring.boot.admin.*（client url / username / password / context-path /
+#    frame-ancestors），已删除：SBA 的两个 starter 都是 <optional>true</optional>，
+#    optional 依赖不传递，它们没进 enlev-server.jar，AdminServerConfiguration 的
+#    @ConditionalOnClass 因此为假、@Order(1) 的 SecurityFilterChain 从未注册，
+#    /admin/** 落回主 token 链一律 401。这块配置从头到尾没有生效过。
+#    完整的判据、实测输出与「真要启用该怎么做」写在 application-prod.yaml 同一位置。
+# 日志配置
 logging:
-  file:
-    name: ${user.home}/logs/${spring.application.name}.log # 日志文件名，全路径
+  # 🔴 logging.file.name 已上移到公共的 application.yaml，并且只在 local / filelog 两个 profile
+  #    下真的拿去建 FILE appender（K6，判据见 enlev-server/src/main/resources/logback-spring.xml）。
+  #    这里别再写回来 —— 写回来就等于三个 profile 各有一份「看着生效、其实不一定被引用」的配置。
   level:
-    # 配置自己写的 MyBatis Mapper 打印日志
+    # 自己写的 MyBatis Mapper 打印 SQL。🔴 只列真实存在的模块：这里原先还挂着 pay / tool /
+    # member / trade / promotion / statistics / crm / erp / mes / wms / iot / im 十二个包的 debug，
+    # 而那些模块在提交 12347efcd1 里已整体删除（enlev-module-im 连目录都没了）。
+    # 留着不会报错，只会让人以为「日志级别是配好的」，下次加模块时照着抄一遍这份过期清单。
     cn.enlev.ainb.module.bpm.dal.mysql: debug
     cn.enlev.ainb.module.infra.dal.mysql: debug
-    cn.enlev.ainb.module.infra.dal.mysql.logger.ApiErrorLogMapper: INFO # 配置 ApiErrorLogMapper 的日志级别为 info，避免和 GlobalExceptionHandler 重复打印
-    cn.enlev.ainb.module.infra.dal.mysql.job.JobLogMapper: INFO # 配置 JobLogMapper 的日志级别为 info
-    cn.enlev.ainb.module.infra.dal.mysql.file.FileConfigMapper: INFO # 配置 FileConfigMapper 的日志级别为 info
-    cn.enlev.ainb.module.pay.dal.mysql: debug
-    cn.enlev.ainb.module.pay.dal.mysql.notify.PayNotifyTaskMapper: INFO # 配置 PayNotifyTaskMapper 的日志级别为 info
     cn.enlev.ainb.module.system.dal.mysql: debug
-    cn.enlev.ainb.module.system.dal.mysql.sms.SmsChannelMapper: INFO # 配置 SmsChannelMapper 的日志级别为 info
-    cn.enlev.ainb.module.tool.dal.mysql: debug
-    cn.enlev.ainb.module.member.dal.mysql: debug
-    cn.enlev.ainb.module.trade.dal.mysql: debug
-    cn.enlev.ainb.module.promotion.dal.mysql: debug
-    cn.enlev.ainb.module.statistics.dal.mysql: debug
-    cn.enlev.ainb.module.crm.dal.mysql: debug
-    cn.enlev.ainb.module.erp.dal.mysql: debug
-    cn.enlev.ainb.module.mes.dal.mysql: debug
-    cn.enlev.ainb.module.wms.dal.mysql: debug
-    cn.enlev.ainb.module.iot.dal.mysql: debug
-    cn.enlev.ainb.module.iot.dal.tdengine: DEBUG
-    cn.enlev.ainb.module.iot.service.rule: debug
     cn.enlev.ainb.module.ai.dal.mysql: debug
-    cn.enlev.ainb.module.im.dal.mysql: debug
-    org.springframework.context.support.PostProcessorRegistrationDelegate: ERROR # TODO 芋艿：先禁用，Spring Boot 3.X 存在部分错误的 WARN 提示
+    cn.enlev.ainb.module.agent.dal.mysql: debug
+    cn.enlev.ainb.module.qlzg.dal.mysql: debug
+    # 下面四个单独收到 INFO，是为了不和 GlobalExceptionHandler 重复打印同一件事
+    cn.enlev.ainb.module.infra.dal.mysql.logger.ApiErrorLogMapper: INFO
+    cn.enlev.ainb.module.infra.dal.mysql.job.JobLogMapper: INFO
+    cn.enlev.ainb.module.infra.dal.mysql.file.FileConfigMapper: INFO
+    cn.enlev.ainb.module.system.dal.mysql.sms.SmsChannelMapper: INFO
+    org.springframework.context.support.PostProcessorRegistrationDelegate: ERROR # 先禁用，Spring Boot 3.X 存在部分错误的 WARN 提示
 
 debug: false
 
@@ -244,10 +231,6 @@ enlev:
     #    而本地服务常被局域网内其他机器访问。真要模拟登录请改 mockSecret 为不可猜的值再临时打开。
     #    已确认无测试与工具链依赖它：测试里没有 mock-enable 命中，xpy-blog/tools 全走真实登录取 token。
     mock-enable: false
-  pay:
-    order-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/order # 支付渠道的【支付】回调地址
-    refund-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/refund # 支付渠道的【退款】回调地址
-    transfer-notify-url: https://yutou.mynatapp.cc/admin-api/pay/notify/transfer # 支付渠道的【转账】回调地址
   access-log: # 访问日志的配置项
     enable: false
   demo: false # 关闭演示模式

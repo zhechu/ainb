@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>enlev</artifactId>
+        <groupId>cn.enlev.ainb</groupId>
+        <version>${revision}</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+    <artifactId>enlev-module-qlzg</artifactId>
+    <packaging>jar</packaging>
+
+    <name>${project.artifactId}</name>
+    <description>
+        qlzg 包下，启凌智估——评估执业智能辅助平台。
+        覆盖资产评估 / 房地产估价 / 土地估价三套法域的执业闭环：
+        立项、资料、案例、参数、测算、成文、复核、溯源、计量。
+
+        MVP 只依赖 infra 与 system 两个模块：三级审核（BPM）、签章与归档已移出 MVP，
+        所以这里刻意不引 enlev-module-bpm——需要时随 I30 一起加。
+        ai / agent 两条边分别到 I8 / I10 才加，M0 零 AI 成稿必须能证明不碰它们。
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-module-system</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <!-- 文件存储与计量、数据模型、数据接口都在 infra -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-module-infra</artifactId>
+            <version>${revision}</version>
+        </dependency>
+
+        <!-- 业务组件 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-biz-data-permission</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-biz-tenant</artifactId>
+        </dependency>
+
+        <!-- Web 相关 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-security</artifactId>
+        </dependency>
+        <!-- presign 端点是「免费签发写入凭证」的入口，必须限流 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-protection</artifactId>
+        </dependency>
+
+        <!-- DB 相关 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-mybatis</artifactId>
+        </dependency>
+
+        <!-- 定时任务：存储快照采样、配额开期、文件流量对账 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-job</artifactId>
+        </dependency>
+
+        <!-- Test 测试相关 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-test</artifactId>
+        </dependency>
+
+        <!-- 工具类相关：计算成果表 Excel 导出 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-spring-boot-starter-excel</artifactId>
+        </dependency>
+
+        <!-- 报告成文：Word 模板渲染 -->
+        <dependency>
+            <groupId>com.deepoove</groupId>
+            <artifactId>poi-tl</artifactId>
+        </dependency>
+        <!-- poi-tl 需要完整 ooxml schema，lite 版缺类 -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml-full</artifactId>
+        </dependency>
+
+        <!-- 资料正文抽取 -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parsers-standard-package</artifactId>
+        </dependency>
+
+        <!-- 复核规则 R01–R48 的表达式求值，复用仓内既有的 aviator -->
+        <dependency>
+            <groupId>com.googlecode.aviator</groupId>
+            <artifactId>aviator</artifactId>
+        </dependency>
+    </dependencies>
+</project>

@@ -128,6 +128,12 @@ public class AuthController {
         }
         List<MenuDO> menuList = menuService.getMenuList(menuIds);
         menuList = menuService.filterDisableMenus(menuList);
+        // 🔴 按部署形态藏菜单（MenuVisibilityChecker SPI）。放在 filterDisableMenus 之后，
+        //    因为两件事的判据不同：前者是「这个菜单被关掉了」（数据，管理员能改回来），
+        //    后者是「这个功能压根没装」（配置，改它要重启）。
+        //    不过滤的后果是「菜单在、点进去是 404」，而本仓 404 的 HTTP 状态码是 200，
+        //    用户看到的是一个空白页，运维看到的是一条干净的日志
+        menuList = menuService.filterHiddenMenus(menuList);
 
         // 2. 拼接结果返回
         //
@@ -138,6 +144,15 @@ public class AuthController {
         // S8a 的授权配置页配出来的东西正是只写 sys_grant 的那一类
         if (Boolean.TRUE.equals(permissionProperties.getGrantEnabled())) {
             Set<String> permissions = grantDecisionService.listAllowedPermissions(getLoginUserId());
+            // 🔴 权限串也要按部署形态过滤，理由不是「少发一点数据」，而是一类**静默的死按钮**：
+            //    前端 v-hasPermi 读的就是这个集合，而它不是从上面那份菜单树推出来的。
+            //    只过滤菜单的话，「挂在别的模块的页面上、自己却属于未装配模块」的按钮照常渲染 ——
+            //    实测的一处是项目台账（属 core，退化形态下照样可见）那一行的「复核档位」
+            //    （qlzg:review:config，属 review）：点了照常发请求，而那个 Controller 的 Bean
+            //    在退化形态下压根不存在，前端又刻意用 allSettled + 「拿不到就 return」兜底，
+            //    三者叠起来的产出是**点一下什么都不发生**，全程 200、无异常、无报错弹窗。
+            //    ⚠️ 这一支才需要过滤：另一支的权限串是由菜单推出来的，菜单已经滤过了
+            permissions = menuService.filterHiddenPermissions(permissions);
             return success(AuthConvert.INSTANCE.convert(user, roles, menuList, permissions));
         }
         return success(AuthConvert.INSTANCE.convert(user, roles, menuList));

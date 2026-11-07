@@ -117,15 +117,27 @@ public class DataModelCreateValidator {
             result.addError("必须提供表名");
             return;
         }
-        String prefix = constraints.getTablePrefix();
-        if (!tableName.startsWith(prefix)) {
+        // 🔴 白名单是<b>多值</b>的（V5 §5.9.1 F2），命中任意一项即合法。
+        //    此前只认一个前缀，于是平台把 qlzg_app_ 加进 yaml 之后，
+        //    AI 建 qlzg_app_* 表会在这里被误判为「缺少前缀」，
+        //    而它照着建议改成 biz_* 就真的建出了一张错归属的表 —— 后端两边都放行，没人报错
+        List<String> prefixes = constraints.getTablePrefixes();
+        String suggested = constraints.getSuggestedTablePrefix();
+        if (CollUtil.isNotEmpty(prefixes) && prefixes.stream().noneMatch(tableName::startsWith)) {
             // 🔴 给的建议必须<b>本身是合法的</b>。
             //    直接拼成 biz_PurchaseOrder 看着像帮了忙，实则驼峰仍然不合规 ——
             //    模型照做一遍，撞第二次错误，又是一轮真实的计费。
             //    「一次说完、一轮改对」是这个校验器存在的全部意义，
             //    给一条会再错一次的建议等于白给
-            result.addError("表名 %s 缺少业务表前缀，应改为 %s", tableName,
-                    prefix + toSnakeCase(tableName));
+            // 🔴 用平台指定的那一个前缀，不自己从清单里挑：清单里每一项都合法，
+            //    但后果不同（qlzg_app_ 那张表禁物理 DROP），挑错等于替用户做了一个他没要求的决定
+            if (suggested == null) {
+                result.addError("表名 %s 缺少业务表前缀，必须以 %s 之一开头", tableName,
+                        String.join("、", prefixes));
+            } else {
+                result.addError("表名 %s 缺少业务表前缀，应改为 %s", tableName,
+                        suggested + toSnakeCase(tableName));
+            }
         }
         if (!Pattern.matches(constraints.getIdentifierPattern(), tableName)) {
             result.addError("表名 %s 不符合命名规范（要求：全小写 snake_case，字母开头，"
@@ -136,7 +148,7 @@ public class DataModelCreateValidator {
         //    system_/infra_/bpm_ —— 于是 sys_grant 能被绑定为可写主表，绕过整个权限判定链
         if (!SystemTablePolicy.isAllowed(tableName, TableOperation.DDL)) {
             result.addError("表名 %s 撞上了框架保留前缀，禁止建表。换一个以 %s 开头的业务表名",
-                    tableName, prefix);
+                    tableName, suggested != null ? suggested : String.join("、", prefixes));
         }
     }
 

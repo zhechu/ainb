@@ -268,6 +268,48 @@ public class ResourceServiceImplCollapseTest extends BaseDbUnitTest {
     }
 
     @Test
+    @DisplayName("塌缩后同步：注解扫描先建出的孤儿承载行，由后来的菜单领养 menu_id")
+    public void testSyncFromMenu_塌缩_领养孤儿承载行() {
+        // 这就是新模块上线的真实时序：带 @PreAuthorize 的 jar 先部署、先启动，
+        // syncTree 按承载串建出 qlzg:case（menu_id 为 null，它不知道菜单的存在），
+        // 管理员之后才去配菜单
+        insertIdentity("qlzg:case", null);
+        insertMenu(201L, "案例库", "qlzg:case:query", MenuTypeEnum.MENU.getType());
+
+        resourceService.syncFromMenu(201L);
+
+        // 🔴 领养不到会怎样：listAllowedMenuIdsInternal 开头就 continue 掉 menu_id 为空的行，
+        //    于是非超管的左侧菜单里永远没有这一项 —— 而授权照授、@PreAuthorize 照过、
+        //    敲 URL 页面照常打开，全程 200 无异常。超管看不出来（对超管直接返回全部菜单）
+        ResourceDO row = resourceMapper.selectByPermissionIncludeDisabled("qlzg:case");
+        assertNotNull(row);
+        assertEquals(201L, row.getMenuId(), "孤儿行必须被领养，否则进不了非超管的导航集合");
+        assertEquals("qlzg:case", row.getPermission(), "permission 一个字都不能动");
+        assertEquals("案例库", row.getName());
+        assertEquals(1L, resourceMapper.selectCount(), "领养不是再建一行");
+    }
+
+    @Test
+    @DisplayName("塌缩后同步：漂移检测建出的孤儿行，端到端也能被菜单领养")
+    public void testSyncFromMenu_塌缩_领养漂移检测建出的孤儿行() {
+        // 上一个用例是手插一行模拟孤儿；这个用例走真实的 syncTree，
+        // 证明两条写路径（注解扫描 / 菜单同步）能接上，而不是各自成立
+        driftDetector.detect(Set.of("qlzg:case:create", "qlzg:case:query"));
+        ResourceDO orphan = resourceMapper.selectByPermissionIncludeDisabled("qlzg:case");
+        assertNotNull(orphan, "syncTree 应当按承载串建出身份行");
+        assertNull(orphan.getMenuId(), "前提：syncTree 不设 menu_id，它就是孤儿行");
+
+        insertMenu(201L, "案例库", "qlzg:case:query", MenuTypeEnum.MENU.getType());
+        insertMenu(202L, "新增案例", "qlzg:case:create", MenuTypeEnum.BUTTON.getType(), 201L);
+        resourceService.syncFromMenu(201L);
+        resourceService.syncFromMenu(202L);
+
+        ResourceDO row = resourceMapper.selectById(orphan.getId());
+        assertEquals(201L, row.getMenuId(), "先来的页面菜单当代表");
+        assertEquals("案例库", row.getName(), "后来的同族按钮不许把代表菜单抢走");
+    }
+
+    @Test
     @DisplayName("塌缩后删除：代表菜单没了，menu_id 转交给同族下一个活菜单，行不删")
     public void testSyncFromMenu_塌缩_代表菜单删除时转交() {
         insertMenu(201L, "查询用户", "system:user:query", MenuTypeEnum.BUTTON.getType());

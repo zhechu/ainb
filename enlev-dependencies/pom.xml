@@ -69,6 +69,10 @@
         <commons-lang3.version>3.20.0</commons-lang3.version>
         <jsch.version>2.28.3</jsch.version>
         <tika-core.version>3.3.1</tika-core.version>
+        <!-- POI 的全部 artifact 必须同版本：fastexcel 传递 5.4.1、tika-parsers 传递 5.5.1，
+             混版会在运行期抛 NoSuchMethodError，所以在这里统一钉死（poi-tl 同样只兼容单一版本） -->
+        <poi.version>5.4.1</poi.version>
+        <poi-tl.version>1.12.2</poi-tl.version>
         <ip2region.version>2.7.0</ip2region.version>
         <bizlog-sdk.version>3.0.6</bizlog-sdk.version>
         <netty.version>4.2.15.Final</netty.version>
@@ -518,6 +522,56 @@
                 <groupId>org.apache.tika</groupId>
                 <artifactId>tika-core</artifactId> <!-- 文件类型的识别 -->
                 <version>${tika-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tika</groupId>
+                <artifactId>tika-parsers-standard-package</artifactId> <!-- 正文抽取（Word / PDF / 图片 OCR 前处理） -->
+                <version>${tika-core.version}</version>
+            </dependency>
+
+            <!-- POI 全 artifact 统一钉版本，见上方 poi.version 的注释 -->
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml-lite</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml-full</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-scratchpad</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+
+            <!-- Word 模板渲染（评估报告成文） -->
+            <dependency>
+                <groupId>com.deepoove</groupId>
+                <artifactId>poi-tl</artifactId>
+                <version>${poi-tl.version}</version>
+                <exclusions>
+                    <!-- poi-tl 自带 poi-ooxml 5.2.2，必须让位给上面钉死的版本 -->
+                    <exclusion>
+                        <groupId>org.apache.poi</groupId>
+                        <artifactId>poi-ooxml</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.poi</groupId>
+                        <artifactId>poi</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
 
             <dependency>

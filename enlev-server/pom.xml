@@ -115,6 +115,13 @@
             <version>${revision}</version>
         </dependency>
 
+        <!-- 启凌智估：评估执业智能辅助平台 -->
+        <dependency>
+            <groupId>cn.enlev.ainb</groupId>
+            <artifactId>enlev-module-qlzg</artifactId>
+            <version>${revision}</version>
+        </dependency>
+
         <!-- IoT 物联网相关模块。默认注释，保证编译速度 -->
 <!--        <dependency>-->
 <!--            <groupId>cn.enlev.ainb</groupId>-->
@@ -191,5 +198,73 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            🔴 L0 的第二种交付形态：`jar` + 外置 `lib/` 目录（方案 §13.7.6，验收判据 D12 ④）
+
+            默认的 repackage 产出一个 332 MB 的单文件 jar，它在客户内网（常常只有 10 Mbps）下
+            每次升级都要传 4 分钟，且每次启动都要把嵌套 jar 解到 java.io.tmpdir（冷启动多 5–15 秒，
+            而有些客户机器的 tmp 只有几百 MB）。本 profile 产出「瘦 jar + target/lib/」：
+            瘦 jar 里一个依赖都没有，改一次业务代码只需重传 lib/ 下那一个 2–5 MB 的模块 jar。
+
+            构建：mvn -pl enlev-server -am package -DskipTests -Pthin-jar
+            启动：java -Dloader.path=lib -jar enlev-server.jar（工作目录要能看到 lib/）
+
+            🔴 三条代价，方案 §13.7.6 要求如实记账，别当没写：
+            ① 交付物是一个目录不是一个文件，客户 IT 的收件流程要跟着改；
+            ② classpath 顺序由目录扫描决定 —— 往 lib/ 里多丢一个重复依赖【不会报错，只会行为诡异】，
+               所以「POI 全 artifact 钉死 5.4.1」那条纪律在这个形态下比在单文件 jar 下更要紧；
+            ③ lib/ 必须只读，升级脚本要先备份旧 lib/。
+
+            ⚠️ 这个 profile 【刻意不改】默认构建：Dockerfile 与 start.sh 指的仍是单文件 jar，
+               `-Dloader.path` 对 JarLauncher 是无意义的属性（只有 PropertiesLauncher 读它），
+               所以 start.sh 无条件带上它对默认形态是 no-op，对瘦形态才生效。
+        -->
+        <profile>
+            <id>thin-jar</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.springframework.boot</groupId>
+                        <artifactId>spring-boot-maven-plugin</artifactId>
+                        <version>${spring.boot.version}</version>
+                        <configuration>
+                            <!-- ZIP = PropertiesLauncher，是唯一认 loader.path 的那个 launcher -->
+                            <layout>ZIP</layout>
+                            <!-- 官方文档里「一个依赖都不打进去」的写法：include 一个不存在的坐标 -->
+                            <includes>
+                                <include>
+                                    <groupId>nothing</groupId>
+                                    <artifactId>nothing</artifactId>
+                                </include>
+                            </includes>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.8.1</version>
+                        <executions>
+                            <execution>
+                                <id>copy-lib-for-thin-jar</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>copy-dependencies</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                                    <!-- runtime = compile + runtime，不含 provided 与 test。
+                                         🔴 刻意【不】排掉 cn.enlev.ainb：那些模块 jar 正是
+                                         「增量升级只传变化的那个」要传的东西 -->
+                                    <includeScope>runtime</includeScope>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
 </project>

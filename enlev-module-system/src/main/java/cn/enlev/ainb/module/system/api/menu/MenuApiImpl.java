@@ -73,4 +73,10 @@ public class MenuApiImpl implements MenuApi {
         return convertList(dirs, menu -> BeanUtils.toBean(menu, MenuSimpleRespDTO.class));
     }
 
+    @Override
+    public List<MenuSimpleRespDTO> getMenuList() {
+        return convertList(menuService.getMenuList(),
+                menu -> BeanUtils.toBean(menu, MenuSimpleRespDTO.class));
+    }
+
 }

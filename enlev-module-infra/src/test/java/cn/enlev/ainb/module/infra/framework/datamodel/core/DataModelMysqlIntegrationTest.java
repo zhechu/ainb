@@ -28,7 +28,12 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class) // 本类的测试有先后依赖（先建表才能改表），必须按 @Order 执行
 class DataModelMysqlIntegrationTest {
 
-    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro"
+    // 🔴 库名要跟 application-local.yaml 的 master.url 一致（ainb-professional-init），
+    //    原来写死的是上游的 ruoyi-vue-pro。本类连不上就 assumeTrue 跳过整个类 ——
+    //    那是【静默跳过】不是失败，新机器上会一路绿着不跑。
+    //    同一条陷阱在 SqlExecutorIntegrationTest 与 DynamicSqlExecutorIntegrationTest 里
+    //    都已修掉，三处口径现在一致。本测试自建并自删 zz_data_model_it，不污染业务表。
+    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ainb-professional-init"
             + "?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true";
     private static final String USERNAME = "root";
     private static final String PASSWORD = "123456";

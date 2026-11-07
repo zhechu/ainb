@@ -56,6 +56,23 @@ public class ServletUtils {
         return ((ServletRequestAttributes) requestAttributes).getRequest();
     }
 
+    /**
+     * 获得响应
+     *
+     * <p>与 {@link #getRequest()} 同一条纪律：<b>拿不到就返回 null，不抛</b>。
+     * 调用方可能跑在没有请求上下文的地方（定时任务、Excel 导入的异步线程、启动期 Runner），
+     * 那些场合「往响应上写点东西」本来就不成立，静默跳过才是对的。
+     *
+     * @return HttpServletResponse，没有请求上下文时为 null
+     */
+    public static HttpServletResponse getResponse() {
+        RequestAttributes requestAttributes = RequestContextHolder.getRequestAttributes();
+        if (!(requestAttributes instanceof ServletRequestAttributes)) {
+            return null;
+        }
+        return ((ServletRequestAttributes) requestAttributes).getResponse();
+    }
+
     public static String getUserAgent() {
         HttpServletRequest request = getRequest();
         if (request == null) {

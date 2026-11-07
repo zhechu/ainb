@@ -5,34 +5,53 @@
     <property name="CONSOLE_LOG_PATTERN" value="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %highlight(%-5level) %cyan(%logger{50}:%L) - %msg%n"/>
     <property name="FILE_LOG_PATTERN" value="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{50}:%L - %msg%n"/>
 
-    <!-- 控制台 Appender -->
-    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">　　　　　
+    <!-- 控制台 Appender。所有 profile 都挂，这是唯一一份「无论如何都会写出去」的日志 -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
             <pattern>${CONSOLE_LOG_PATTERN}</pattern>
         </encoder>
     </appender>
 
-    <!-- 文件 Appender -->
-    <!-- 参考 Spring Boot 的 file-appender.xml 编写 -->
-    <appender name="FILE"  class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
-            <pattern>${FILE_LOG_PATTERN}</pattern>
-        </encoder>
-        <!-- 日志文件名 -->
-        <file>${LOG_FILE}</file>
-        <!-- 滚动策略：基于【每天 + 大小】创建日志文件 -->
-        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-            <fileNamePattern>${LOG_FILE}.%d{yyyy-MM-dd}.%i.log</fileNamePattern> <!-- 日志文件输出的文件名 -->
-            <maxHistory>30</maxHistory> <!-- 日志文件的保留天数 -->
-            <maxFileSize>10MB</maxFileSize> <!-- 日志文件，到达多少容量，进行滚动 -->
-        </rollingPolicy>
-    </appender>
-    <!-- 异步写入日志，提升性能 -->
-    <appender name="ASYNC" class="ch.qos.logback.classic.AsyncAppender">
-        <discardingThreshold>0</discardingThreshold> <!-- 不丢失日志。默认的，如果队列的 80% 已满,则会丢弃 TRACT、DEBUG、INFO 级别的日志 -->
-        <queueSize>512</queueSize> <!-- 更改默认的队列的深度，该值会影响性能。默认值为 256 -->
-        <appender-ref ref="FILE"/>
-    </appender>
+    <!--
+      🔴 K6：FILE / ASYNC 只在 local 与 filelog 两个 profile 下【定义】，不是「定义了但不引用」。
+      容器里 ${user.home} 落在可写层：日志随容器删除一起消失、30 天 × 10MB 的滚动白白撑大容器，
+      而同一行日志还会被 docker 的 json-log 驱动再收一遍。所以 dev / prod 一律只走 stdout，
+      交给 docker logs / journald / 采集器。
+
+      ⚠️ 连 appender 定义一起 gate 掉，是为了 ${LOG_FILE} 在那些 profile 下压根不被求值：
+      它只在 logging.file.name 存在时才由 Spring Boot 注入，未定义时 logback 不会报错，
+      而是把它替换成字面量 LOG_FILE_IS_UNDEFINED —— 于是「容器里没有日志文件」
+      变成「工作目录下多了个叫 LOG_FILE_IS_UNDEFINED 的文件」，后者更难查。
+
+      🔴 裸机 jar 部署想要滚动日志文件（stdout 会被 nohup.out 无上限地攒着，那不比写文件好），
+      就显式加 filelog profile：
+          java -jar enlev-server.jar - -spring.profiles.active=prod,filelog
+      文件名取 application.yaml 的 logging.file.name，可用 LOGGING_FILE_NAME 环境变量覆盖。
+      🔴 别图省事把 ASYNC 直接挂回 prod 的 root —— 那等于把 K6 改回去，
+      而且下次是在「容器起来后日志全没了」的现场才发现。
+    -->
+    <springProfile name="local | filelog">
+        <!-- 文件 Appender，参考 Spring Boot 的 file-appender.xml 编写 -->
+        <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+                <pattern>${FILE_LOG_PATTERN}</pattern>
+            </encoder>
+            <!-- 日志文件名 -->
+            <file>${LOG_FILE}</file>
+            <!-- 滚动策略：基于【每天 + 大小】创建日志文件 -->
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${LOG_FILE}.%d{yyyy-MM-dd}.%i.log</fileNamePattern> <!-- 日志文件输出的文件名 -->
+                <maxHistory>30</maxHistory> <!-- 日志文件的保留天数 -->
+                <maxFileSize>10MB</maxFileSize> <!-- 日志文件，到达多少容量，进行滚动 -->
+            </rollingPolicy>
+        </appender>
+        <!-- 异步写入日志，提升性能 -->
+        <appender name="ASYNC" class="ch.qos.logback.classic.AsyncAppender">
+            <discardingThreshold>0</discardingThreshold> <!-- 不丢失日志。默认的，如果队列的 80% 已满,则会丢弃 TRACT、DEBUG、INFO 级别的日志 -->
+            <queueSize>512</queueSize> <!-- 更改默认的队列的深度，该值会影响性能。默认值为 256 -->
+            <appender-ref ref="FILE"/>
+        </appender>
+    </springProfile>
 
     <!-- SkyWalking Appender：GRPC 日志收集，实现日志中心 -->
     <!--
@@ -45,12 +64,22 @@
     </appender>
     -->
 
+    <!--
+      🔴 root 出现两次是刻意的，靠的是 logback 对同名 logger 的 appender 累加：
+      第一块无条件生效，第二块只在 local / filelog 下追加 ASYNC。
+      这么写而不是写一块 <springProfile name="local | filelog"> + 一块取反的，
+      是为了让「一个 profile 都没匹配上」这种起手姿势（没带 - -spring.profiles.active 直接 java -jar）
+      至少有 STDOUT，而不是静默到一行日志都没有 —— 那种现场最难查。
+    -->
     <root level="INFO">
         <appender-ref ref="STDOUT"/>
-        <!-- 本地环境下，如果不想【FILE】打印日志，可以注释掉本行 -->
-        <appender-ref ref="ASYNC"/>
         <!-- 如果想接入【SkyWalking 日志服务】，可以取消注释掉本行 -->
         <!-- <appender-ref ref="SKYWALKING"/> -->
     </root>
+    <springProfile name="local | filelog">
+        <root level="INFO">
+            <appender-ref ref="ASYNC"/>
+        </root>
+    </springProfile>
 
 </configuration>

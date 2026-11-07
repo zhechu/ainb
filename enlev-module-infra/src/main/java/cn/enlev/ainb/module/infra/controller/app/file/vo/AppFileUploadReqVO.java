@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.web.multipart.MultipartFile;
 
 @Schema(description = "用户 App - 上传文件 Request VO")
@@ -14,6 +15,8 @@ public class AppFileUploadReqVO {
 
     @Schema(description = "文件附件", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = "文件附件不能为空")
+    // 🔴 不能进 toString，理由同 FileUploadReqVO#file：会让限流 Key 每次请求都变
+    @ToString.Exclude
     private MultipartFile file;
 
     @Schema(description = "文件目录", example = "XXX/YYY")

@@ -11,7 +11,19 @@ import java.time.LocalDateTime;
 #end
 #end
 import com.baomidou.mybatisplus.annotation.*;
-import ${BaseDOClassName};
+## 🔴 C3：表里有 tenant_id 列时继承 TenantBaseDO，否则继承 BaseDO。
+## 判据用列的 javaField 而不是 columnName —— CodegenBuilder 已把 tenant_id 映射成 tenantId；
+## 字段名从引擎注入（CodegenBuilder.TENANT_ID_FIELD），模板里不写死字面量。
+## 字段本身不用生成：baseDOFields 里已经含 tenantId，下面那个 #if 会把它排除掉，不会重复定义。
+#set ($baseClassName = "BaseDO")
+#set ($baseClassFullName = $BaseDOClassName)
+#foreach ($column in $columns)
+#if (${column.javaField} == ${tenantIdField})
+#set ($baseClassName = "TenantBaseDO")
+#set ($baseClassFullName = $TenantBaseDOClassName)
+#end
+#end
+import ${baseClassFullName};
 ## 处理 Excel 导出 + Schema 注解（仅 DO 模式）
 #if ($voType == 20)
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -43,7 +55,7 @@ import cn.idev.excel.annotation.*;
 @Schema(description = "${sceneEnum.name} - ${table.classComment} Response VO")
 @ExcelIgnoreUnannotated
 #end
-public class ${table.className}DO extends BaseDO {
+public class ${table.className}DO extends ${baseClassName} {
 
 ## 特殊：树表专属逻辑
 #if ( $table.templateType == 2 )

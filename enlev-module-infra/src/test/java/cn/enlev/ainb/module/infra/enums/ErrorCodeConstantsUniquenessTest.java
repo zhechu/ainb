@@ -121,21 +121,22 @@ class ErrorCodeConstantsUniquenessTest {
      *
      * <p>历史：2026-10-15 量到 6，之前是 7（crm 被删）。2026-10-22 的
      * {@code 12347efcd1 refactor（系统）：清除未用上的模块} 又把 {@code enlev-module-im}
-     * 连目录一起删掉，于是变 5 —— 与根 pom {@code <modules>} 里的 5 个业务模块正好对齐。
+     * 连目录一起删掉，于是变 5。2026-10-30 新增 {@code enlev-module-qlzg}（启凌智估），变 6
+     * —— 与根 pom {@code <modules>} 里的 6 个业务模块正好对齐。
      *
      * <p>🔴 下调下限<b>不是</b>「把守卫放松到能绿」：删模块是仓库真实变小，
      * 而本条自检要抓的是「glob / 向上找根坏了 ⟹ 域悄悄缩水 ⟹ 上面三条断言假绿」。
      * 判据是<b>下限必须与根 pom 的模块清单同源</b>：两者对不上才是口径坏了。
      * 所以再加/再删业务模块时，这里与下面的 {@link #REQUIRED_MODULES} 要一起改。
      */
-    private static final int MODULE_FILE_FLOOR = 5;
+    private static final int MODULE_FILE_FLOOR = 6;
 
     /** 全仓业务码总数下限（2026-10-15 量到 668；im 那 76 个随 12347efcd1 一起没了，2026-10-25 量到 603） */
     private static final int CODE_FLOOR = 570;
 
     /** 必须扫到的模块名 —— 少一个就说明 glob 口径坏了（im 已随 12347efcd1 从仓里删除） */
     private static final Set<String> REQUIRED_MODULES =
-            Set.of("agent", "ai", "bpm", "infra", "system");
+            Set.of("agent", "ai", "bpm", "infra", "qlzg", "system");
 
     private record Decl(String module, int line, String name, int code, Integer declaredSection) {
 
@@ -224,12 +225,12 @@ class ErrorCodeConstantsUniquenessTest {
     }
 
     @Test
-    @DisplayName("🔴 扫描域自检：模块数、码数下限，且五个模块一个不少")
+    @DisplayName("🔴 扫描域自检：模块数、码数下限，且六个模块一个不少")
     void scanDomainIsNotVacuous() {
         List<Path> files = constantsFiles();
         assertTrue(files.size() >= MODULE_FILE_FLOOR,
                 "只扫到 " + files.size() + " 个 ErrorCodeConstants.java，少于 " + MODULE_FILE_FLOOR
-                        + "。先跟根 pom 的 <modules> 对一下：那边是 5 个业务模块，两边应当同源。"
+                        + "。先跟根 pom 的 <modules> 对一下：那边是 6 个业务模块，两边应当同源。"
                         + "对得上就是仓里真删了模块（请同步下调本下限与 REQUIRED_MODULES，"
                         + "并在注释里记下是哪个提交删的）；对不上就是「向上找仓库根」或 glob 口径坏了 —— "
                         + "那样上面三条断言会假绿，别把这条自检删掉了事");

@@ -138,7 +138,7 @@ public class AiModelApiImpl implements AiModelApi {
         //    第一版按直觉写 1，筛出来的恰好是「已关闭」的模型 —— 当时实测得到「0 个可用模型」，
         //    还以为是环境没配密钥，其实是把结论看反了。
         //
-        // ② 上游 Mapper 的 type 用的是 eq 而非 eqIfPresent（AiChatMapper:42），
+        // ② 上游 Mapper 的 type 用的是 eq 而非 eqIfPresent（AiChatMapper#selectFirstByStatus），
         //    传 null 会变成 type IS NULL 查出空集，不能指望它当「不过滤」处理。
         //    所以 type 为空时逐个类型查后合并。不改上游 Mapper，改动只留在 api 层。
         List<AiModelDO> models = new ArrayList<>();

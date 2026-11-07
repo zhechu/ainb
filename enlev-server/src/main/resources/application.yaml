@@ -8,6 +8,31 @@ spring:
   main:
     allow-circular-references: true # 允许循环依赖，因为项目是三层架构，无法避免这个情况。
 
+  # 🔴 L0-5：停机时等在途的活儿跑完。管的是三段里的两段，第三段另有出处 ——
+  #    · server.shutdown（下面）管 HTTP 在途请求；
+  #    · 这里管整个关闭生命周期每一段的上限；
+  #    · Quartz 那一段是 spring.quartz.wait-for-jobs-to-complete-on-shutdown，
+  #      三个 profile 里都已经是 true，不在这里重复设。
+  #
+  # ⚠️ 这里【刻意没有】spring.task.execution.*：写了也不生效，而且不生效是静默的。
+  #    BpmFlowableConfiguration#taskExecutor 用 @Bean(name = "applicationTaskExecutor") 抢占了
+  #    这个名字，而 Boot 的 TaskExecutionAutoConfiguration 上是
+  #    @ConditionalOnMissingBean(Executor.class) —— 用户 @Configuration 先于自动配置注册，
+  #    于是自动配置整个退避，spring.task.execution 下的 pool / shutdown 没有任何人读。
+  #    🔴 别为了「让配置看着完整」把 spring.task.execution 加回来：那会造出一处
+  #       所有人都以为在生效、其实一行都没被读的开关。
+  #
+  # 🔴 而不带限定名的 @Async 用的池【不在这份 yaml 里、也不是那个 Flowable 池】：
+  #    它在 EnlevAsyncAutoConfiguration（enlev-spring-boot-starter-job）里，
+  #    @Bean("taskExecutor")，前缀 enlev-async-、core 8 / max 16 / 队列 100、CallerRunsPolicy、
+  #    waitForTasksToCompleteOnShutdown(true) + awaitTerminationSeconds(30)。
+  #    要调 @Async 的并发度与停机行为改那里，改 BpmFlowableConfiguration 调的是 Flowable 自己。
+  #    （这一条 2026-11-04 之前是错的：那时全仓没有叫 taskExecutor 的 bean，
+  #     Spring 兜成 new SimpleAsyncTaskExecutor() —— 每任务一个新线程、无上界、无队列，
+  #     且它不是 bean，所以下面 graceful 那 30 秒对它一律无效。别按旧说法理解这段配置。）
+  lifecycle:
+    timeout-per-shutdown-phase: 30s # 每一段等待的上限，不是固定值：没有在途任务就立刻退出
+
   # Servlet 配置
   servlet:
     # 文件上传相关配置项
@@ -30,6 +55,16 @@ spring:
       time-to-live: 1h # 设置过期时间为 1 小时
 
 server:
+  # 🔴 L0-5：优雅停机。默认的 immediate 是「收到 SIGTERM 立刻关掉连接器」，正在跑的
+  #    报告生成 / 分批上传 / AI 流式回答会被从中间砍断，而这些操作没有一个能安全重跑
+  #    （AI 调用已经计了费、文件已经传了一半、库里的中间态没人回滚）。
+  #    graceful = 不再接收新请求，但等在途请求跑完，上限是上面的
+  #    spring.lifecycle.timeout-per-shutdown-phase。
+  #    ⚠️ 它只管 HTTP。@Async 与 Quartz 各有各的开关，出处见 spring.lifecycle 那段注释。
+  #    ⚠️ docker stop / k8s 默认给 10 秒再 SIGKILL，比这里的 30 秒短：
+  #       真要让 30 秒生效，得同时把 docker 的 stop_grace_period（或 k8s 的
+  #       terminationGracePeriodSeconds）调到 30 秒以上，否则这个配置是白写的。
+  shutdown: graceful
   servlet:
     encoding:
       enabled: true
@@ -276,13 +311,30 @@ enlev:
   info:
     version: 1.0.0
     base-package: cn.enlev.ainb
+  qlzg: # 启凌智估（enlev-module-qlzg）
+    # 这个部署是什么【形态】。方案 §2.6.1：「形态不是枚举，是模块集合」，
+    # STANDARD / REPORT_ONLY / REPORT_SIGN / FULL 只是四份预设名（写在 QlzgModulePresets 里），
+    # 写了就地展开；也可以直接写模块码，两者可以混写（如 core,ai,template,case）。
+    # 默认 STANDARD = core,ai,template,calc,case,review，就是 MVP 的交付物（M-2）。
+    #
+    # 注意：开关落在 Spring 装配层（@QlzgModuleGate → QlzgModuleCondition），业务代码里一个 if 都不加（§2.6.3）。
+    # 注意：改了要重启 —— §2.6.7 第 3 条刻意不做运行时动态切换形态。
+    # 注意：core / template 不可关，缺了或写错名字一律启动失败（不退化成「全都装上」，理由见 QlzgModuleAssembly）。
+    # 注意：metering 没有开关、不出现在这里 —— §2.6.6，计量是按量卖的收入前提，三张 infra_* 表所有形态都建。
+    modules: ${QLZG_MODULES:STANDARD}
   web:
     admin-ui:
       url: http://dashboard.enlev.cn # Admin 管理后台 UI 的地址
   xss:
     enable: false
     exclude-urls: # 如下两个 url，仅仅是为了演示，去掉配置也没关系
-      - ${spring.boot.admin.context-path}/** # 不处理 Spring Boot Admin 的请求
+      # 🔴 这里原先写 ${spring.boot.admin.context-path}/**，而 spring.boot.admin.context-path
+      #    已随 SBA 死配置一起删掉（判据见 application-prod.yaml）。占位符不能就这么留着：
+      #    @ConfigurationProperties 走 Binder 的【宽松】解析，解析不出来时把字面量
+      #    "${spring.boot.admin.context-path}/**" 当值收下，而 { } 对路径匹配器是
+      #    URI 模板变量 —— 于是一条「排除 XSS 过滤」的规则会静默变成匹配某个变量段。
+      #    直接写字面量，SBA 真要启用时再跟着改回来。
+      - /admin/** # 不处理 Spring Boot Admin 的请求（SBA 当前不在 classpath 上，这条是预留）
       - ${management.endpoints.web.base-path}/** # 不处理 Actuator 的请求
   security:
     permit-all_urls:
@@ -330,7 +382,15 @@ enlev:
     # ⚠️ 全部只作用于【新建】路径。importTables 导入存量表一律放行 ——
     # 否则库里本就存在的 QRTZ_*（大写）、test_demo_*（无 biz_ 前缀）全都导不进来。
     table-prefix-enforced: true # 是否强制业务表前缀
-    table-prefix: biz_ # 业务表前缀。与框架表黑名单是两道独立关卡，都要过
+    # 业务表前缀，【多值】（V5 §5.9.1 F2）。与框架表黑名单是两道独立关卡，都要过。
+    # 🔴 第一项是「拿不准就用它」的通用前缀 —— 它会被当作 suggestedTablePrefix 下发给 AI 校验器，
+    #    所以不要把 qlzg_app_ 放到第一位：那类表禁物理 DROP，AI 拿它当默认建议等于替用户做了个决定。
+    # ⚠️ 逗号分隔的单值与 yaml 列表两种写法都认，归一化在 DataModelProperties.resolveTablePrefixes()。
+    # 🔴 走环境变量（V5 §5.9.1 第 4 项 + §5.7 纪律 1）：「再加一个业务应用」应当只改部署环境，
+    #    不改这份入库的 yaml。⚠️ 冒号后的默认值【不能省】—— @ConfigurationProperties 的占位符
+    #    解析是宽松的，省了默认值又没 export 时，它会把 "${ENLEV_...}" 这串字面量当成前缀塞进来，
+    #    于是所有表名都「缺少前缀」，而报错信息里出现的是那串占位符本身。
+    table-prefix: ${ENLEV_DATA_MODEL_TABLE_PREFIXES:biz_,qlzg_app_}
     snake-case-enforced: true # 是否强制 snake_case（禁驼峰：Linux 下 lower_case_table_names=0 时表名大小写敏感）
     index-prefix-enforced: true # 是否强制索引名前缀：UNIQUE 用 uk_、NORMAL 用 idx_
     max-column-count: 100 # 单表列数上限，0 = 不限。超过通常说明该拆表了（实测存量库最大 41 列，不会误伤）
@@ -484,5 +544,18 @@ enlev:
       # 🔴 刻意不留「总开关」：本组件是纯字符串处理、不碰外部依赖，不会自己成为故障源。
       #    关掉它能换来的只有「控制字符不再被剥、超长内容不再被截」——那不是止血，是把防线拆了。
       #    单个源挡住合法数据时，调那一个源的档位即可。
+
+--- #################### 日志配置 ####################
+
+# 🔴 K6：这个文件名只有 local 与 filelog 两个 profile 会真的拿去建 FILE appender，
+#        dev / prod 一律只往 stdout 写，由 docker logs / journald / 采集器收
+#        （判据与理由见 enlev-server/src/main/resources/logback-spring.xml 里 FILE 那段注释）。
+#        写在这份公共配置里、而不是三个 profile 各抄一份，是为了让「裸机部署加 filelog」开箱即用 ——
+#        否则那个 profile 一开，logback 会去求值一个没人注入的 ${LOG_FILE}，
+#        结果不是报错，而是在工作目录下写出一个名叫 LOG_FILE_IS_UNDEFINED 的文件。
+#        要换路径就给 LOGGING_FILE_NAME 环境变量，别改这份文件（它是入库的）。
+logging:
+  file:
+    name: ${user.home}/logs/${spring.application.name}.log # 日志文件名，全路径
 
 debug: false

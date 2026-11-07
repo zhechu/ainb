@@ -35,4 +35,22 @@ public interface RedisKeyConstants {
      */
     String BILL_TEMPLATE_OCCUPY = "infra:bill_template:occupy:";
 
+    /**
+     * 过堆中转下载的一次性令牌
+     *
+     * KEY 格式：infra:file:relay_token:{sha256(token + "\n" + configId + "\n" + path)}
+     * VALUE 格式：{configId}\n{path}，🔴 仅供运维用 redis-cli 肉眼核对，任何判据都不读它
+     *
+     * <h3>🔴 为什么把绑定关系哈希进 key、而不是存进 value</h3>
+     * 「一次一签」要求核销是<b>原子的</b>：先 GET 比对再 DEL 的话，两个并发请求会同时 GET 到
+     * 同一个值、同时通过、只有一个 DEL 返回真 —— 令牌被用了两次。
+     * 原子的写法有两条：{@code GETDEL}（Redis 6.2+）或 Lua 脚本。
+     * 把 {@code (token, configId, path)} 三元组哈希进 key 之后，一条 {@code DEL} 就够了：
+     * 返回 1 的那一个请求既是持有者、又证明了绑定一致，
+     * 而 {@code DEL} 从 Redis 2.0 就有 —— 不必给部署面加一条「Redis 必须 ≥ 6.2」的隐性要求。
+     * 🔴 那种要求的坏法是本仓最忌讳的形状：本机与 CI 都是新 Redis，一切正常；
+     * 客户现场的旧 Redis 上每一次中转下载都抛错，而报错看起来像「文件坏了」。
+     */
+    String FILE_RELAY_TOKEN = "infra:file:relay_token:";
+
 }

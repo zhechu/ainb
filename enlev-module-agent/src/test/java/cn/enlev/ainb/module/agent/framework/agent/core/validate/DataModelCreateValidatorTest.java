@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.when;
 
 /**
  * 建表校验器的单元测试
@@ -40,7 +41,10 @@ public class DataModelCreateValidatorTest extends BaseMockitoUnitTest {
     @BeforeEach
     public void setUp() {
         DataModelApi.TableConstraintsRespDTO constraints = new DataModelApi.TableConstraintsRespDTO();
-        constraints.setTablePrefix("biz_");
+        // 🔴 抄的是 infra 的 {@code DataModelApiImpl#getTableConstraints()} 的形状：白名单<b>多值</b>，
+        //    且额外给出「拿不准时该用的那一个」。两项都要桩，否则下面那三条用例是在测 null 分支
+        constraints.setTablePrefixes(List.of("biz_", "qlzg_app_"));
+        constraints.setSuggestedTablePrefix("biz_");
         constraints.setIdentifierPattern("^[a-z][a-z0-9_]{0,62}[a-z0-9]$");
         constraints.setStringMaxLength(16383);
         constraints.setStringDefaultLength(255);
@@ -124,6 +128,59 @@ public class DataModelCreateValidatorTest extends BaseMockitoUnitTest {
         assertTrue(result.getErrors().stream()
                         .anyMatch(e -> e.contains("biz_purchase_request")),
                 "要给出修改后的表名，实际：" + result.getErrors());
+    }
+
+    /**
+     * 🔴 V5 §5.9.1 F2：白名单是<b>多值</b>的
+     *
+     * <p>此前这里只认 {@code biz_} 一个前缀。平台把 {@code qlzg_app_} 加进 yaml 之后，
+     * AI 建启凌智估的动态表单绑定表会在这里被误判为「缺少前缀」，
+     * 而它照着建议改成 {@code biz_*} 就真的建出了一张<b>错归属</b>的表 ——
+     * 后端与这里两边都放行，全程无人报错，只有那张表从此禁不了 DROP 也享不到台账待遇。
+     */
+    @Test
+    @DisplayName("🔴 白名单里任意一项都算合规，不只有第一项")
+    public void testAnyWhitelistedPrefixIsAccepted() {
+        for (String tableName : List.of("biz_order", "qlzg_app_survey")) {
+            AgentValidateResult result = validator.validateTableName(tableName);
+            assertTrue(result.isPassed(), tableName + " 应当合规，实际：" + result.getErrors());
+        }
+    }
+
+    /**
+     * 🔴 建议值用平台指定的那一个前缀，不从清单里自己挑
+     *
+     * <p>清单里每一项都合法，但<b>后果不同</b>：{@code qlzg_app_} 那张表禁物理 DROP。
+     * 让调用方 {@code get(0)} 等于把「第一项是通用前缀」这个约定写在谁都没读的地方 ——
+     * 而挑错的代价是替用户做了一个他没要求的决定。
+     */
+    @Test
+    @DisplayName("🔴 缺前缀时建议的是平台指定的通用前缀，不是清单里随便一项")
+    public void testSuggestionUsesThePlatformDesignatedPrefix() {
+        AgentValidateResult result = validator.validateTableName("purchase_request");
+
+        assertFalse(result.isPassed());
+        assertTrue(result.getErrors().stream().anyMatch(e -> e.contains("biz_purchase_request")),
+                "实际：" + result.getErrors());
+        assertTrue(result.getErrors().stream().noneMatch(e -> e.contains("qlzg_app_purchase_request")),
+                "不该把受管台账的前缀当默认建议：" + result.getErrors());
+    }
+
+    @Test
+    @DisplayName("平台没给指定前缀时退化成列全部，不 NPE")
+    public void testMissingSuggestedPrefixDegradesToListing() {
+        DataModelApi.TableConstraintsRespDTO constraints = new DataModelApi.TableConstraintsRespDTO();
+        constraints.setTablePrefixes(List.of("biz_", "qlzg_app_"));
+        constraints.setSuggestedTablePrefix(null);
+        constraints.setIdentifierPattern("^[a-z][a-z0-9_]{0,62}[a-z0-9]$");
+        when(dataModelApi.getTableConstraints()).thenReturn(constraints);
+
+        AgentValidateResult result = validator.validateTableName("purchase_request");
+
+        assertFalse(result.isPassed());
+        assertTrue(result.getErrors().stream()
+                        .anyMatch(e -> e.contains("biz_") && e.contains("qlzg_app_")),
+                "要把全部合法前缀都列出来，实际：" + result.getErrors());
     }
 
     @Test

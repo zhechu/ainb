@@ -29,7 +29,13 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DynamicSqlExecutorIntegrationTest {
 
-    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro"
+    // 🔴 库名要跟 application-local.yaml 的 master.url 一致（ainb-professional-init）。
+    //    这里曾写死上游的 ruoyi-vue-pro，而 canConnect() 走的是 Assumptions.assumeTrue ——
+    //    连不上是【静默跳过】不是失败。本类守的恰恰是「租户隔离真的生效」这条最严重的安全风险，
+    //    在只建了 ainb-professional-init 的新机器上它会一声不响地全类跳过，绿得毫无意义。
+    //    同一条陷阱在 SqlExecutorIntegrationTest 里已经踩过一次并修掉，两处口径现在一致。
+    //    本测试自建并自删 zz_dynamic_crud_it，落到哪个库都不污染业务表。
+    private static final String URL = "jdbc:mysql://127.0.0.1:3306/ainb-professional-init"
             + "?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true";
     private static final String TEST_TABLE = "zz_dynamic_crud_it";
 

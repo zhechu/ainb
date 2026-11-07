@@ -15,6 +15,8 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -138,6 +140,31 @@ public class DataModelController {
         return success(SystemTablePolicy.prefixes(TableOperation.DDL).stream().sorted().toList());
     }
 
+    /**
+     * 下发业务表前缀规则给前端
+     *
+     * <p>🔴 与上面那个 {@code list-system-table-prefix} 是<b>方向相反的两份名单，不能合并</b>：
+     * 那一份是反向黑名单（命中 ⟹ 禁止），本份是正向白名单（命中其一 ⟹ 允许）。
+     *
+     * <p>此前前端在 {@code DataModelForm.vue} 里硬编码了 {@code /^biz_[a-z0-9_]*[a-z0-9]$/}，
+     * 而 {@code enlev.data-model.table-prefix} 是可配的 —— 把 yaml 改成 {@code qlzg_app_,biz_}
+     * 之后（V5 D18 ② 的验收动作），后端放行、前端仍然拦下，用户连提交按钮都点不到，
+     * 而界面上没有任何一处说明这是前缀白名单的问题。
+     *
+     * <p>🔴 一并下发 {@code tablePrefixEnforced}：运维关掉强制之后，前端若仍按名单校验，
+     * 就换成了「后端放开了、前端还拦着」—— 同一个半通状态的另一半。
+     *
+     * <p>权限用 {@code :query} 而不是 {@code :create}：本接口只是读一份配置，
+     * 而「设计」页在改表时也要用它判定 DROP 入口该不该出现（F6），改表走的是 {@code :update}。
+     * 绑到 {@code :create} 会让只有 update 权限的角色看不到它。
+     */
+    @GetMapping("/list-business-table-prefix")
+    @Operation(summary = "获得业务表前缀规则", description = "前端用于校验新建表名，以及隐藏禁 DROP 表的删除入口")
+    @PreAuthorize("@ss.hasPermission('infra:data-model:query')")
+    public CommonResult<DataModelTablePrefixRespVO> getBusinessTablePrefixes() {
+        return success(dataModelService.getTablePrefixRules());
+    }
+
     @PostMapping("/preview-ddl")
     @Operation(summary = "预览待执行的 DDL", description = "不实际执行，用于改表前确认")
     @PreAuthorize("@ss.hasPermission('infra:data-model:query')")
@@ -161,8 +188,15 @@ public class DataModelController {
     @PreAuthorize("@ss.hasPermission('infra:data-model:query')")
     public CommonResult<PageResult<Map<String, Object>>> getTableDataPage(
             @RequestParam("id") Long id,
-            @RequestParam(value = "pageNo", defaultValue = "1") Integer pageNo,
-            @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize) {
+            // 🔴 F1：上下界必须在这里加。Service 那条路收的是裸 Integer，
+            //    DataModelDataPageReqVO 上那对 @Min(1) / @Max(200) 走不到 Bean Validation，
+            //    于是 pageSize=1000000 会变成一条 SELECT * ... LIMIT 0, 1000000 ——
+            //    预览的是动态表的整表内容，一次请求就能把堆吃掉。类上已有 @Validated，
+            //    方法参数上的约束会被 MethodValidationPostProcessor 执行。
+            @RequestParam(value = "pageNo", defaultValue = "1") @Min(value = 1, message = "页码最小值为 1") Integer pageNo,
+            @RequestParam(value = "pageSize", defaultValue = "10")
+            @Min(value = 1, message = "每页条数最小值为 1")
+            @Max(value = 200, message = "每页条数最大值为 200") Integer pageSize) {
         return success(dataModelService.getTableDataPage(id, pageNo, pageSize));
     }
 

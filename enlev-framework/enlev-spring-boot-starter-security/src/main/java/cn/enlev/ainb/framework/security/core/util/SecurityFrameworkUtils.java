@@ -117,7 +117,11 @@ public class SecurityFrameworkUtils {
      * 设置当前用户
      *
      * @param loginUser 登录用户
-     * @param request 请求
+     * @param request 请求。🔴 <b>不能传 null</b>：本方法内部走
+     *                {@code WebAuthenticationDetailsSource.buildDetails(request)}，
+     *                而它会读 {@code request.getRemoteAddr()} —— 传 null 直接 NPE。
+     *                没有请求的场景（线程池、MQ 消费、定时任务）请用
+     *                {@link #setLoginUser(LoginUser)} 那个重载
      */
     public static void setLoginUser(LoginUser loginUser, HttpServletRequest request) {
         // 创建 Authentication，并设置到上下文
@@ -130,6 +134,42 @@ public class SecurityFrameworkUtils {
             WebFrameworkUtils.setLoginUserId(request, loginUser.getId());
             WebFrameworkUtils.setLoginUserType(request, loginUser.getUserType());
         }
+    }
+
+    /**
+     * 设置当前用户，<b>不依赖 HttpServletRequest</b>
+     *
+     * <h3>🔴 为什么必须有这个重载</h3>
+     * 上面那个重载隐含假设「设置身份这件事总发生在一次 HTTP 请求里」，
+     * 而线程池的工人线程、MQ 消费线程、定时任务线程上都<b>没有</b>请求。
+     * 那些场景下常见的写法是 {@code setLoginUser(user, null)} —— 它<b>不报编译错</b>，
+     * 而是在运行期 NPE，且 NPE 发生在<b>异步线程里</b>：
+     * 200 已经返回给用户了，异常只变成一条没人看的日志，
+     * 用户看到的是一个永远停在「执行中」的任务。
+     *
+     * <p>省掉的 {@code details} 里只有远端 IP 与 sessionId，异步执行本来也没有这两样。
+     * {@link #getLoginUser()} / {@link #getLoginUserId()} 只读 principal，不受影响。
+     *
+     * <h3>🔴 {@code loginUser} 为 null 时清空上下文，而不是塞一个 principal 为 null 的身份</h3>
+     * 「没有身份」的正确表示是 {@code SecurityContextHolder.clearContext()}。
+     * 塞一个 principal 为 null 的 {@code Authentication} 的话，
+     * {@link #getAuthentication()} 会返回<b>非 null</b>，
+     * 于是任何按「有没有 Authentication」判「登没登录」的代码都会得出相反的答案 ——
+     * 而这类判断散落在数据权限与 {@code @PreAuthorize} 的求值链上，不是一处。
+     *
+     * <p>⚠️ 顺带的好处：调用方的 {@code finally} 里可以无脑写
+     * {@code setLoginUser(previousUser)}，不必自己分「有就塞回去、没有就 clear」两支 ——
+     * 而那两支正是最容易漏掉的一支。
+     *
+     * @param loginUser 登录用户；{@code null} 表示清空当前线程的身份
+     */
+    public static void setLoginUser(LoginUser loginUser) {
+        if (loginUser == null) {
+            SecurityContextHolder.clearContext();
+            return;
+        }
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(loginUser, null, Collections.emptyList()));
     }
 
     private static Authentication buildAuthentication(LoginUser loginUser, HttpServletRequest request) {

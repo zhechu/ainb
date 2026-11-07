@@ -82,6 +82,9 @@ public class MenuController {
         List<MenuDO> list = menuService.getMenuListByTenant(
                 new MenuListReqVO().setStatus(CommonStatusEnum.ENABLE.getStatus()));
         list = menuService.filterDisableMenus(list);
+        // 🔴 刻意【不】调 filterHiddenMenus：本端点服务「角色分配菜单」与「Web菜单」管理页，
+        //    管理员必须看得见全部菜单，否则「这一项是被部署形态藏了，还是被谁删了」在管理界面上分不出来。
+        //    全仓只有装配 Web 导航的那一个端点（AuthController#getPermissionInfo）过滤形态，理由见 MenuVisibilityChecker
         list.sort(Comparator.comparing(MenuDO::getSort));
         return success(BeanUtils.toBean(list, MenuSimpleRespVO.class));
     }

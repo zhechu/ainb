@@ -47,10 +47,16 @@ public @interface RateLimiter {
     /**
      * 使用的 Key 解析器
      *
-     * @see DefaultRateLimiterKeyResolver 全局级别
-     * @see UserRateLimiterKeyResolver 用户 ID 级别
-     * @see ClientIpRateLimiterKeyResolver 用户 IP 级别
-     * @see ServerNodeRateLimiterKeyResolver 服务器 Node 级别
+     * <p>🔴 选型只看一件事：<b>Key 里要不要算方法参数</b>。
+     * 只有 {@link DefaultRateLimiterKeyResolver} 算，另外三个都只按各自的维度分桶 ——
+     * 因为它们的维度（用户 / IP / 节点）与参数无关，而参数往往是每请求都不同的
+     * （文件名、路径、一次性令牌、{@code MultipartFile} 的 identity hash）。
+     * 把这类参数算进 Key，桶数就等于请求数，限流<b>永远不触发且不报错</b>。
+     *
+     * @see DefaultRateLimiterKeyResolver 全局级别（不区分调用者，🔴 唯一算方法参数的一个）
+     * @see UserRateLimiterKeyResolver 用户 ID 级别（⚠️ 匿名请求的 userId 为 null，会全站共用一个桶）
+     * @see ClientIpRateLimiterKeyResolver 用户 IP 级别（🔴 {@code @PermitAll} 端点必须用它）
+     * @see ServerNodeRateLimiterKeyResolver 服务器 Node 级别（⚠️ 单机额度，多副本时总额度 = count × 副本数）
      * @see ExpressionIdempotentKeyResolver 自定义表达式，通过 {@link #keyArg()} 计算
      */
     Class<? extends RateLimiterKeyResolver> keyResolver() default DefaultRateLimiterKeyResolver.class;

@@ -61,6 +61,17 @@ public interface FileConfigService {
     FileConfigDO getFileConfig(Long id);
 
     /**
+     * 获得 Master 文件配置
+     *
+     * <p>🔴 返回 {@code null} 是一种<b>合法</b>结果（库里一行 {@code master = 1} 都没有），
+     * 不要在这里抛「配置不存在」：调用方是启动自检与管理页横幅，
+     * 它们要做的正是把「没有主配置」这件事说给运维听，而不是让应用起不来。
+     *
+     * @return 主配置，可能为 {@code null}
+     */
+    FileConfigDO getMasterFileConfig();
+
+    /**
      * 获得文件配置分页
      *
      * @param pageReqVO 分页查询

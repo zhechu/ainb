@@ -2,6 +2,7 @@ package cn.enlev.ainb.module.system.service.permission;
 
 import cn.hutool.extra.spring.SpringUtil;
 import cn.enlev.ainb.framework.common.enums.CommonStatusEnum;
+import cn.enlev.ainb.framework.mq.redis.core.RedisMQTemplate;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.GrantDO;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.MenuDO;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.ResourceDO;
@@ -1111,6 +1112,10 @@ class CollapseMigrationSelfCheckTest {
         ReflectionTestUtils.setField(decisionService, "menuMapper", menuMapper);
         ReflectionTestUtils.setField(decisionService, "roleService", roleService);
         ReflectionTestUtils.setField(decisionService, "permissionService", permissionService);
+        // 🔴 必须塞一个 mock：evictResourceChainCache() 现在会往 Redis 广播（K1），
+        //    而本类是 new 出来的、没有 Spring 容器，字段留 null 就是每次切世界打一条 NPE 的 WARN。
+        //    switchTo 在整个自检里被调用很多次，那份噪声会把真正要看的报告淹掉
+        ReflectionTestUtils.setField(decisionService, "redisMQTemplate", mock(RedisMQTemplate.class));
         // subjectClosureService 由 warmUpClosures 注入：它要先把真实现跑出来的闭包收好，
         // 在这里先塞一个空 mock 只会留下一行看不出用途的代码
 

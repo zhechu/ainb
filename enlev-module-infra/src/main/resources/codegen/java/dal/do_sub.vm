@@ -13,7 +13,16 @@ import java.time.LocalDateTime;
 #end
 #end
 import com.baomidou.mybatisplus.annotation.*;
-import ${BaseDOClassName};
+## 🔴 C3：与 do.vm 同一条判据，只是这里遍历的是子表的 $subColumns
+#set ($baseClassName = "BaseDO")
+#set ($baseClassFullName = $BaseDOClassName)
+#foreach ($column in $subColumns)
+#if (${column.javaField} == ${tenantIdField})
+#set ($baseClassName = "TenantBaseDO")
+#set ($baseClassFullName = $TenantBaseDOClassName)
+#end
+#end
+import ${baseClassFullName};
 ## 处理 Schema 注解（仅 DO 模式）
 #if ($voType == 20)
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -43,7 +52,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 #if ($voType == 20)
 @Schema(description = "${sceneEnum.name} - ${table.classComment} Response VO")
 #end
-public class ${subTable.className}DO extends BaseDO {
+public class ${subTable.className}DO extends ${baseClassName} {
 
 #foreach ($column in $subColumns)
 #if (!${baseDOFields.contains(${column.javaField})})##排除 BaseDO 的字段

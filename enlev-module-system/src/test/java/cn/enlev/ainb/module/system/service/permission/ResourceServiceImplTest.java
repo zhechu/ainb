@@ -315,8 +315,13 @@ public class ResourceServiceImplTest extends BaseDbUnitTest {
     // ============================= 资源链缓存驱逐 =============================
 
     /**
-     * {@code GrantDecisionService#resourceChainCache} 是进程内 {@code ConcurrentHashMap}、<b>没有 TTL</b>，
-     * 而本类的这五个写方法是资源树唯一的变化入口 —— 漏掉任意一个，新配的授权就要等重启才生效。
+     * {@code GrantDecisionService#resourceChainCache} 是进程内 {@code ConcurrentHashMap}，
+     * 而本类的这五个写方法是资源树唯一的变化入口 —— 漏掉任意一个，
+     * 新配的授权在本进程就要等 TTL 过期才生效，在<b>其它实例</b>上更是完全没人通知。
+     *
+     * <p>🔴 别因为「K1 之后有 5 分钟 TTL + Redis 广播兜底了」就放松这条断言：
+     * TTL 是兜底，不是替代。5 分钟的「保存成功了、界面还是旧的」正好卡在
+     * 人工验证「改完立刻刷新看效果」的时间窗之外，极易被误判成「没改成功」。
      *
      * <p>实测过的后果（不是假想）：流程发布时 {@code registerProcess} 建资源<b>之前</b>，判定侧已经
      * 查过一次这个 permission，空链被缓存住；随后资源行与 START 授权都写对了、库里查也对，

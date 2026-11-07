@@ -1,3 +1,40 @@
-// TODO 待办：请将下面的错误码复制到 enlev-module-infra 模块的 ErrorCodeConstants 类中。注意，请给“TODO 补充编号”设置一个错误码编号！！！
-// ========== 学生 TODO 补充编号 ==========
-ErrorCode STUDENT_NOT_EXISTS = new ErrorCode(TODO 补充编号, "学生不存在");
+package cn.enlev.ainb.module.infra.enums;
+
+import cn.enlev.ainb.framework.common.exception.ErrorCode;
+
+/**
+ * 🔴 代码生成器产出的【待合并清单】，不是模块真正的 ErrorCodeConstants。
+ *
+ * <p>类名带 {@code _手动操作} 后缀是刻意的：它必须与模块里那份手工维护的
+ * {@code ErrorCodeConstants} 不同名。同名就意味着解开 codegen.zip 时会把整份错误码
+ * 登记表覆盖成只剩几条常量的桩 —— 那种丢失是静默的，编译照过、测试照绿。
+ *
+ * <p>本文件是<b>可以编译</b>的。原来它是一段既没有 package 也没有类声明的裸片段，
+ * 却落在 src/main/java 下的 .java 路径里，于是「整包解压到模块目录」这个最自然的动作
+ * 会直接把模块编译搞坏，报错还指向一个谁也没写过的文件。
+ *
+ * <h3>怎么用</h3>
+ * <ol>
+ *   <li>模块<b>已有</b> {@code enums/ErrorCodeConstants.java}（qlzg 就是这种，号段 1-042）：
+ *       把下面的常量<b>复制</b>进去，号码接在该模块已用的最后一段之后，然后删掉本文件。</li>
+ *   <li>模块<b>没有</b>：把本文件重命名为 {@code ErrorCodeConstants.java}、类名去掉后缀，
+ *       再把占位号换成本模块的真实号段。</li>
+ * </ol>
+ *
+ * <p>生成的 XxxServiceImpl 里那句静态导入指向的是第 2 步那个类名
+ * （{@code ...module.xxx.enums.ErrorCodeConstants}），所以「不合并就编译不过」是预期行为，
+ * 不是模板坏了 —— 生成器没法知道你的模块占哪个号段，猜一个只会更难发现。
+ *
+ * <p>⚠️ 下面的号码刻意写成九位的 {@code 100_000_000}：它落在业务码号段
+ * （十位制，1_000_000_000 到 1_999_999_999）之外，一旦原样合并进真正的 ErrorCodeConstants，
+ * {@code ErrorCodeConstantsUniquenessTest} 会立刻报「不是十位制的业务码」并列出文件与行号。
+ * 换句话说：漏改号段是会被门禁拦住的，不靠人记得。
+ * 但本文件自己不在门禁的扫描域内（那条只扫文件名叫 ErrorCodeConstants.java 的），
+ * 所以合并完请把它删掉，别留一个没人看守的副本。
+ */
+public interface ErrorCodeConstants_手动操作 {
+
+    // ========== 学生 TODO 补充号段 ==========
+    ErrorCode STUDENT_NOT_EXISTS = new ErrorCode(100_000_000, "学生不存在");
+
+}

@@ -5,6 +5,7 @@ import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.enlev.ainb.framework.common.enums.CommonStatusEnum;
 import cn.enlev.ainb.framework.common.util.object.BeanUtils;
+import cn.enlev.ainb.module.system.api.permission.MenuVisibilityChecker;
 import cn.enlev.ainb.module.system.controller.admin.permission.vo.menu.MenuListReqVO;
 import cn.enlev.ainb.module.system.controller.admin.permission.vo.menu.MenuSaveVO;
 import cn.enlev.ainb.module.system.dal.dataobject.permission.MenuDO;
@@ -16,6 +17,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.annotation.Lazy;
@@ -55,6 +57,16 @@ public class MenuServiceImpl implements MenuService {
      */
     @Resource
     private ResourceService resourceService;
+    /**
+     * 按部署形态藏菜单的扩展点（{@code MenuVisibilityChecker}），下游业务模块提供实现
+     *
+     * <p>🔴 用 {@code ObjectProvider} 而不是 {@code List<MenuVisibilityChecker>}：
+     * 一个实现都没有是<b>正常</b>状态（只装了 system / infra 的部署），
+     * 而集合注入在零候选时会让本类压根创建不出来 —— 于是「这个部署没装 qlzg」
+     * 会变成「整个系统起不来」
+     */
+    @Resource
+    private ObjectProvider<MenuVisibilityChecker> menuVisibilityCheckerProvider;
 
     @Override
     @CacheEvict(value = RedisKeyConstants.PERMISSION_MENU_ID_LIST, key = "#createReqVO.permission",
@@ -208,11 +220,153 @@ public class MenuServiceImpl implements MenuService {
     }
 
     @Override
-    public List<MenuDO> getMenuList(MenuListReqVO reqVO) {
-        return menuMapper.selectList(reqVO);
+    public List<MenuDO> filterHiddenMenus(List<MenuDO> menuList) {
+        if (CollUtil.isEmpty(menuList)) {
+            return Collections.emptyList();
+        }
+        List<MenuVisibilityChecker> checkers = menuVisibilityCheckerProvider.orderedStream().toList();
+        // 🔴 一个实现都没有 = 「这个部署没装任何带模块开关的业务模块」，是正常状态，原样返回。
+        //    此时不做第 3 步的剪枝：一个空的「启凌智估」目录在标准部署下是有意义的（管理员还没建子菜单）
+        if (checkers.isEmpty()) {
+            return menuList;
+        }
+
+        // 1. 找出「自己就该藏」的节点
+        Set<Long> hiddenIds = new HashSet<>();
+        for (MenuDO menu : menuList) {
+            for (MenuVisibilityChecker checker : checkers) {
+                if (checker.hidden(menu.getPermission(), menu.getComponent())) {
+                    hiddenIds.add(menu.getId());
+                    break;
+                }
+            }
+        }
+        if (hiddenIds.isEmpty()) {
+            return menuList;
+        }
+
+        // 2. 连子孙一起剔掉。🔴 必须连子孙：页面菜单（测算）被藏了而它下面的按钮
+        //    （qlzg:calculation:create）还在的话，前端会照那条按钮注册一个空路由
+        Set<Long> removeIds = collectSelfAndDescendants(menuList, hiddenIds);
+
+        // 3. 剪掉「原本有子、现在一个子都不剩」的目录
+        Set<Long> hadChildren = new HashSet<>();
+        for (MenuDO menu : menuList) {
+            if (menu.getParentId() != null) {
+                hadChildren.add(menu.getParentId());
+            }
+        }
+        List<MenuDO> visible = new ArrayList<>(menuList.size());
+        for (MenuDO menu : menuList) {
+            if (!removeIds.contains(menu.getId())) {
+                visible.add(menu);
+            }
+        }
+        return pruneEmptyDirs(visible, hadChildren);
     }
 
     @Override
+    public Set<String> filterHiddenPermissions(Set<String> permissions) {
+        if (CollUtil.isEmpty(permissions)) {
+            return permissions;
+        }
+        List<MenuVisibilityChecker> checkers = menuVisibilityCheckerProvider.orderedStream().toList();
+        // 🔴 与 filterHiddenMenus 同一个早退：一个实现都没有 = 这个部署没装任何带模块开关的
+        //    业务模块，原样返回。⚠️ 返回**入参本身**而不是拷一份：那个集合是
+        //    GrantDecisionService 从缓存里拿出来的，多拷一次没有收益
+        if (checkers.isEmpty()) {
+            return permissions;
+        }
+        // 🔴 LinkedHashSet：权限串的顺序在前端无意义，但保留它能让「过滤前后差在哪」
+        //    这种排查（对比两次 getPermissionInfo 的响应体）按行 diff 出来，
+        //    而 HashSet 的顺序会随 JVM 与集合大小漂动
+        Set<String> visible = new LinkedHashSet<>(permissions.size());
+        for (String permission : permissions) {
+            boolean hidden = false;
+            for (MenuVisibilityChecker checker : checkers) {
+                // 🔴 component 传 null：权限串这一侧压根没有组件路径可给，
+                //    而 SPI 的契约明写两个入参都可空（目录与按钮菜单就是只有权限串没有组件）
+                if (checker.hidden(permission, null)) {
+                    hidden = true;
+                    break;
+                }
+            }
+            if (!hidden) {
+                visible.add(permission);
+            }
+        }
+        return visible;
+    }
+
+    /**
+     * 从 {@code seeds} 出发，沿 parent 链向下把子孙全收进来
+     *
+     * <p>🔴 用「父 → 子」的邻接表逐层扩散，不用 {@link #isMenuDisabled} 那种
+     * 「每个节点自己往上走一遍」的写法：向上走只能回答「我的祖先被藏了吗」，
+     * 而这里要的是「我被藏了，我的子孙也得跟着走」，方向是反的
+     */
+    private Set<Long> collectSelfAndDescendants(List<MenuDO> menuList, Set<Long> seeds) {
+        Map<Long, List<MenuDO>> childrenMap = new HashMap<>();
+        for (MenuDO menu : menuList) {
+            if (menu.getParentId() != null) {
+                childrenMap.computeIfAbsent(menu.getParentId(), key -> new ArrayList<>()).add(menu);
+            }
+        }
+        Set<Long> result = new HashSet<>(seeds);
+        Deque<Long> pending = new ArrayDeque<>(seeds);
+        while (!pending.isEmpty()) {
+            List<MenuDO> children = childrenMap.get(pending.poll());
+            if (children == null) {
+                continue;
+            }
+            for (MenuDO child : children) {
+                if (result.add(child.getId())) {
+                    pending.add(child.getId());
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 反复剪掉「原本有子、现在没子」的目录，直到没有新的可剪为止
+     *
+     * <p>🔴 要反复：剪掉一层之后，它的父目录可能也变空了
+     * （目录 → 子目录 → 页面 → 按钮，页面被藏之后两层目录都空了）
+     *
+     * <p>🔴 判据里有 {@code hadChildren} 这一项，只剪<b>因为本次过滤才变空</b>的目录：
+     * 一个本来就空的目录（管理员刚建、还没往里放东西）与本次过滤无关，剪掉它
+     * 会让人在管理页面上看得见、在导航里看不见，而这两者不该不一致
+     */
+    private List<MenuDO> pruneEmptyDirs(List<MenuDO> visible, Set<Long> hadChildren) {
+        List<MenuDO> current = visible;
+        while (true) {
+            Set<Long> stillHasChildren = new HashSet<>();
+            for (MenuDO menu : current) {
+                if (menu.getParentId() != null) {
+                    stillHasChildren.add(menu.getParentId());
+                }
+            }
+            List<MenuDO> next = new ArrayList<>(current.size());
+            for (MenuDO menu : current) {
+                boolean isEmptyDir = ObjUtil.equal(menu.getType(), MenuTypeEnum.DIR.getType())
+                        && hadChildren.contains(menu.getId())
+                        && !stillHasChildren.contains(menu.getId());
+                if (!isEmptyDir) {
+                    next.add(menu);
+                }
+            }
+            if (next.size() == current.size()) {
+                return next;
+            }
+            current = next;
+        }
+    }
+
+    @Override
+    public List<MenuDO> getMenuList(MenuListReqVO reqVO) {
+        return menuMapper.selectList(reqVO);
+    }    @Override
     @Cacheable(value = RedisKeyConstants.PERMISSION_MENU_ID_LIST, key = "#permission")
     public List<Long> getMenuIdListByPermissionFromCache(String permission) {
         // S1b：查询路径已从 system_menu 切到 sys_resource。

@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 立案时记的是「{@code SUB_FIELD_SEPARATOR} 的 bpm 副本零测试」。核实现状后发现这句话
  * <b>字面为真但会误导</b>：值本身并非无人看守 ——
  * 契约 JSON 里的 {@code structural.subFieldSeparator} 被 {@code WidgetContractRegistryTest}
- * 钉着字面量，前后端两份 JSON 由 e2e {@code form-widget-contract-sync.spec.ts} 逐项比对。
+ * 钉着字面量，前后端两份 JSON 由前端 {@code FormWidgets/contracts/contractSync.spec.ts} 逐项比对。
  * 真正的空洞是<b>没有任何一处把「契约 JSON 的值」与「Java 常量的值」放在一起比过</b>：
  * 改 JSON 的人会被上面那条测试拦住，然后顺手把测试一起改掉，而 Java 侧两份字面量
  * 会静默留在旧值上 —— 表现是「子表字段配了权限却不生效」，从现象反推不到分隔符。

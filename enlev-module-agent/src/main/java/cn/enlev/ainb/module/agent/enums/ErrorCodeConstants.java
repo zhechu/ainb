@@ -5,7 +5,7 @@ import cn.enlev.ainb.framework.common.exception.ErrorCode;
 /**
  * agent 模块的错误码
  *
- * 号段 1-041-000-000 起（system 用 1-002、infra 用 1-001、bpm 用 1-009、ai 用 1-040）。
+ * 号段 1-041-000-000 起（system 用 1-002、infra 用 1-001、bpm 用 1-009、ai 用 1-040、qlzg 用 1-042）。
  *
  * @author 走进新时代
  */

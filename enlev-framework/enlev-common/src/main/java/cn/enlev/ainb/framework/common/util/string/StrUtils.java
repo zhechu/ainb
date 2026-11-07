@@ -4,7 +4,11 @@ import cn.hutool.core.text.StrPool;
 import cn.hutool.core.util.ArrayUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.pinyin.PinyinUtil;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpSession;
 import org.aspectj.lang.JoinPoint;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -103,6 +107,25 @@ public class StrUtils {
      *
      * 特殊：排除一些无法序列化的参数，如 ServletRequest、ServletResponse、MultipartFile
      *
+     * <p>🔴 排除动作必须用 {@code instanceof}，不能只比类名前缀。容器注入进来的实现类
+     * 不叫 {@code jakarta.servlet.*}：Tomcat 给的是
+     * {@code org.apache.catalina.connector.RequestFacade} / {@code ResponseFacade}，
+     * 两者都没有覆写 {@code toString()}，于是落到 {@code Object} 的 identity hash ——
+     * <b>每次请求都不一样</b>。限流 / 幂等的 Key 里带上它，Key 就每次都变，
+     * 限流永远不触发、幂等永远判不出重复，而且<b>不报任何错</b>。
+     * 单测里的 {@code MockMultipartFile}（{@code org.springframework.mock.web}）同理。
+     *
+     * <p>⚠️ 这里只看参数<b>本身</b>，看不到 VO 里包着的那一个。所以凡是持有
+     * {@link MultipartFile}（或任何 identity toString 的对象）的请求 VO，
+     * 都必须给该字段加 {@code @ToString.Exclude}，否则同样的静默失效会重演一遍。
+     * 参照 {@code FileUploadReqVO#file}。
+     *
+     * <p>🔴 <b>谁还在调本方法</b>：限流那四个解析器里只剩
+     * {@code DefaultRateLimiterKeyResolver}（另外三个已改成只按各自维度分桶，
+     * 理由见 {@code UserRateLimiterKeyResolver} 的类注释），以及幂等的两个解析器 ——
+     * 幂等<b>必须</b>算参数，「同一个人把同一份载荷提交两次」正是它要判的那件事。
+     * 所以本方法不是历史遗留，别顺手删。
+     *
      * @param joinPoint 连接点
      * @return 拼接后的参数
      */
@@ -113,6 +136,10 @@ public class StrUtils {
         }
         return ArrayUtil.join(args, ",", item -> {
             if (item == null) {
+                return "";
+            }
+            if (item instanceof ServletRequest || item instanceof ServletResponse
+                    || item instanceof HttpSession || item instanceof MultipartFile) {
                 return "";
             }
             // 讨论可见：https://t.zsxq.com/XUJVk、https://t.zsxq.com/MnKcL

@@ -80,11 +80,14 @@ public class ResourceServiceImpl implements ResourceService {
      *       授权行引用的是资源，资源的 permission 串一改、或资源一删，
      *       缓存里那份旧串就成了<b>幽灵权限</b>：界面上资源已经没了，
      *       判定侧在 TTL 内照旧放行，且不报任何错</li>
-     *   <li>{@code GrantDecisionService#resourceChainCache}：权限串 → 资源祖先链，
-     *       <b>进程内、无 TTL</b>，只靠 {@link #evictChainCache()} 手工清。前三个有 30s
-     *       TTL 兜底、漏驱最多脏半分钟；这个漏驱就是<b>永久</b>脏 —— 实测过：BPM 部署钩子
-     *       在 registerProcess 建资源之前若有人按新 key 查过一次（空链入缓存），
-     *       该流程 afterwards 对所有人「谁都发不了」，重启后端才恢复</li>
+     *   <li>{@code GrantDecisionService#resourceChainCache}：权限串 → 资源祖先链，<b>进程内</b>。
+     *       🔴 它曾经是「无 TTL、只靠 {@link #evictChainCache()} 手工清」，漏驱就是<b>永久</b>脏 ——
+     *       实测过：BPM 部署钩子在 registerProcess 建资源之前若有人按新 key 查过一次（空链入缓存），
+     *       该流程之后对所有人「谁都发不了」，重启后端才恢复。
+     *       K1 之后它有了 5 分钟 TTL 与 Redis 广播失效，所以漏驱最多脏 5 分钟、
+     *       多实例之间也会一起清；🔴 但<b>这里的驱逐一行都不能少</b> ——
+     *       TTL 是兜底，不是「反正会过期所以不用清」的借口，
+     *       5 分钟的「保存成功了、界面还是旧的」足以让人以为功能坏了</li>
      * </ul>
      *
      * 只驱逐第一个的表现是「改完权限串要等半分钟才生效」—— 正好卡在
@@ -420,6 +423,52 @@ public class ResourceServiceImpl implements ResourceService {
             resourceMapper.insert(created);
             log.info("[syncCarrierFromMenu][菜单({}) permission={} 新建承载资源({}) permission={} parent={}]",
                     menu.getId(), menu.getPermission(), created.getId(), identity, created.getParentId());
+            return;
+        }
+
+        // 🔴 承载行存在、但 menu_id 是空的：它是<b>注解扫描</b>建出来的孤儿行，本菜单要领养它。
+        //
+        // <h3>孤儿行是怎么来的</h3>
+        //
+        // {@code PermissionDriftDetector#syncTree} 在启动时（@Order(3)）把代码里扫到的
+        // 全部 {@code @PreAuthorize} 权限串换成承载串，按命名约定铺成树，
+        // 缺哪一行就 {@code new ResourceDO()} 建哪一行 —— 而它<b>从来不设 menu_id</b>
+        // （它手里只有权限串，压根不知道菜单的存在）。
+        //
+        // <h3>不领养会怎样：接口能调，左侧菜单永远看不见</h3>
+        //
+        // 原来这里只有「代表菜单不是我就 log 一句走人」一个分支，于是孤儿行
+        // 命中 {@code !menu.getId().equals(null)} 恒为 true，<b>永远</b>停在 menu_id=NULL。
+        // 而 {@code GrantDecisionService#listAllowedMenuIdsInternal} 开头就是
+        // {@code if (r.getMenuId() == null) continue;} —— 这一行不进导航集合。
+        //
+        // 两条叠加的后果是<b>非超管</b>：授权照授、{@code @PreAuthorize} 照过、
+        // 直接敲 URL 页面照常打开，唯独左侧菜单里没有这一项，且全程 200、无异常。
+        // 超管看不出来（{@code listAllowedMenuIdsInternal} 对超管直接返回全部菜单），
+        // 所以这个缺陷只在新角色上线那天暴露。
+        //
+        // <h3>为什么这个顺序是必然的，不是巧合</h3>
+        //
+        // 带 qlzg 控制器的 jar 一旦部署并启动，syncTree 就先把承载行建成了孤儿；
+        // 管理员之后才去配菜单。「先有注解行、后有菜单」是<b>唯一</b>可能的时序，
+        // 所以不领养就等于「新模块的菜单对非超管一律不可见」。
+        //
+        // <p>⚠️ 领养只在 menu_id 为空时发生。menu_id 已指向别的菜单时仍然让位 ——
+        //    抢代表菜单会连带改掉承载行的名字与启停，那是另一件事
+        //    （删除时的转交见 {@link #repointCarrierToSuccessor}）。
+        //    因此同一族里<b>谁先来谁当代表</b>：先建页面菜单、后建按钮，
+        //    承载行的名字才是页面名（判据见 {@link #carrierDisplayName}）。
+        if (carrier.getMenuId() == null) {
+            carrier.setMenuId(menu.getId());
+            carrier.setName(carrierDisplayName(menu));
+            carrier.setSort(menu.getSort());
+            carrier.setStatus(menu.getStatus());
+            // ⚠️ 不用重算 path：menu_id 只在 permission 为空时才当物化路径的 ident
+            //    （见 fillPathAndDepth），承载行的 permission 恒非空
+            resourceMapper.updateById(carrier);
+            log.info("[syncCarrierFromMenu][菜单({}) permission={} 领养无 menu_id 的承载资源({}) "
+                            + "permission={}，此前它由注解扫描建出、进不了非超管的导航集合]",
+                    menu.getId(), menu.getPermission(), carrier.getId(), identity);
             return;
         }
 

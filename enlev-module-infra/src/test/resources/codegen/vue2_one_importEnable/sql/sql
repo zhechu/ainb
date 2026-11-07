@@ -1,3 +1,22 @@
+-- 🔴🔴 不要直接跑本文件建菜单 —— 会把权限体系建坏，而且是静默的。
+--
+-- 本文件只 INSERT system_menu，全文 0 处 sys_resource。本仓是双模型：
+--   · system_menu   只留导航字段（菜单名、路由、图标、排序）
+--   · sys_resource  才是授权对象，@PreAuthorize 判的是它
+-- 两者靠 MenuServiceImpl 里的 resourceService.syncFromMenu(menuId) 联动补齐，
+-- 而那句联动只在【走 Service 层】时才执行。直接跑 SQL 绕过了 Service 层，
+-- syncFromMenu 不触发、sys_resource 不补行 ——
+-- 于是非超管角色永远授不到 infra:student:*，所有 @PreAuthorize 一律 403；
+-- 而超管自己看什么都正常，问题要等到「换个账号登录」才暴露。
+-- 事后也补不回来：ResourceServiceImpl 的全量迁移在非空库上是整体跳过的。
+--
+-- ✅ 正确做法：到 Web 端「Web菜单」页手工建（或调 MenuService 的接口批量建），
+--    让 syncFromMenu 自己补 sys_resource 行；建完到「角色授权」把
+--    infra:student:* 授给目标角色，然后 🔴 重启后端 ——
+--    sys_resource 的祖先链有进程级缓存且无 TTL（GrantDecisionService.resourceChainCache），
+--    system_menu 那层只有 Redis 短 TTL，很容易误以为「等一下就好」。
+--
+-- 下面这段 SQL 留在这里，只作为「本次生成需要哪些菜单与按钮」的清单参考。
 -- 菜单 SQL
 INSERT INTO system_menu(
     name, permission, type, sort, parent_id,

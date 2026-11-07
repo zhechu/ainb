@@ -1,0 +1,34 @@
+# 🔴 L0-4：这一份才是**真正生效**的那个 —— compose 与手工 docker build 用的上下文都是
+#    enlev-server/，而 .dockerignore 只在【上下文根目录】被读取，仓库根那份在这里不起作用。
+#    （仓库根那份是防御性的：有人从根目录跑 docker build 时，COPY ./target/... 本来就会失败，
+#      但上下文在那之前已经先发给 daemon 了。）
+#
+# 🔴 这不是假想风险。写这份文件时上下文里就躺着 enlev-server/server.log —— 421 KB 的
+#    Maven 构建日志，被 .gitignore 的 *.log 挡在 git 外面，却照样会被整个发给 docker daemon。
+#    .gitignore 与 .dockerignore 是【两道不同的边界】，只管前者就会漏后者。
+#
+# ⚠️ 唯一的硬约束：target/enlev-server.jar 必须留在上下文里，
+#    Dockerfile 的 COPY ./target/enlev-server.jar 指着它，排掉就直接构建失败。
+#    所以这里写 target/*（排 target 下的内容）而不是 **/target（排掉目录本身）——
+#    父目录一旦被排，docker 的遍历根本走不进去，后面那句 ! 例外是【不会生效】的。
+#    🔴 别改成 **/target + !target/enlev-server.jar：那个形状看着等价，实际会把 jar 一起排掉。
+
+target/*
+!target/enlev-server.jar
+
+# 🔴 日志与本地证据。后端日志原样含着匿名 webhook 打进来的完整请求体，
+#    其中就有做提示注入实测用的 ZWSP(U+200B) / RLO(U+202E) 等不可信载荷 ——
+#    打进镜像层等于把注入样本永久分发出去，而镜像层删不掉，
+#    事后 docker rmi 也清不掉已经 push 出去的那些。
+*.log
+_logs
+_evidence
+token.txt
+
+# 生成物与 IDE 残留
+.flattened-pom.xml
+.idea
+*.iml
+.DS_Store
+**/.DS_Store
+*.swp
