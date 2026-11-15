@@ -546,8 +546,21 @@ public final class QlzgSectionFactExtractor {
 
     /**
      * 两个值是不是一回事：都能解析成数就按 {@code compareTo} 比，否则去空白后按字串比
+     *
+     * <p>🔴 <b>public</b> 而不是 private，理由与 {@link #joinText} 逐字相同：
+     * 装载器要用<b>同一把尺子</b>量另外两处比对 —— R51 的「案例建成年代 vs {@code attrs.built_year}」
+     * 与 R52 的「因素表上对象侧的结构 vs 案例侧的结构」。
+     * <p>🔴 自己另写一份的坏法是<b>可算出来的</b>，不是抽象的洁癖：
+     * {@code attrs} 里声明为 {@code INT} 的项从 JSON 列读回来可能是 {@code Double 2010.0}
+     * （取决于前端写入时给的是 {@code 2010} 还是 {@code 2010.0}，
+     * {@code QlzgCaseRecallFacts#integerOf} 的注释记着同一件事），
+     * 而 {@code qlzg_case.built_year} 是 {@code Integer 2010}。
+     * 按 {@code String.valueOf} 直接比的话这两个是<b>不同的字符串</b> ⇒
+     * R51 对<b>每一份</b>建成年代其实一致的报告都命中，而它是一条 BLOCK。
+     * 恒红的 BLOCK 会被每份报告豁免一次，豁免用滥之后它就等于不存在
+     * （§11.9.1 纪律 3），连带把它真正要抓的那一处（年代差没被因素系数解释）一起废掉。
      */
-    private static boolean sameValue(String left, String right) {
+    public static boolean sameValue(String left, String right) {
         BigDecimal leftNumber = asNumber(left);
         BigDecimal rightNumber = asNumber(right);
         if (leftNumber != null && rightNumber != null) {

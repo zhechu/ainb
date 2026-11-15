@@ -407,8 +407,16 @@ public class QlzgReportDO extends TenantBaseDO {
      * <p>🔴 所以脚本 31 把三列都放开成<b>可空</b>：{@code NULL} = 没有这一份产物的测量记录，
      * {@code 0} = 测过了、一个都没有。定稿闸对 {@code NULL} <b>不放行</b>
      * （{@code REPORT_COMPOSE_COUNTS_UNMEASURED}），出路只有<b>重新成文一次</b> ——
-     * {@code QlzgReportMapper#updateComposeCounts} 无条件把三列一次 UPDATE 写完，
+     * {@code QlzgReportMapper#updateComposeCounts} 无条件把这几列一次 UPDATE 写完，
      * 所以成文之后 {@code NULL} 必然消失，不需要任何人工判断。
+     *
+     * <p>📌 脚本 43 又并进来两列（{@link #emptyPlaceholderCount} / {@link #markMissingCount}，
+     * R55 的两个判据），它们<b>生下来就可空</b>，所以本节这套 {@code NULL} / {@code 0} 的语义
+     * 对<b>五列</b>同时成立，那两列的注释里就不再抄一遍。
+     * 🔴 而它们的存量行是 {@code NULL}（不是脚本 21 / 23 那种假 0），后果<b>更重</b>：
+     * 装载器同样走 {@code zeroIfNull}，而 R55 的 expr 是 {@code == 0}，
+     * 于是「没测过」与「纸上干净」在 env 里长得一模一样，R55 会对全部存量报告<b>恒绿</b>。
+     * 这两列因此<b>必须</b>一起进定稿那道 NULL 闸，缺一列就是一个静默的恒绿 BLOCK。
      *
      * <p>⚠️ 代价，而且是<b>刻意</b>接受的：脚本 31 分不清「脚本 21 之后成文、真的数出 0」
      * 与「脚本 21 之前成文、0 是 DEFAULT」（{@link #composeStale} 与 {@link #wordFileId}
@@ -421,7 +429,7 @@ public class QlzgReportDO extends TenantBaseDO {
      * 且已经 {@code FINALIZED} 的行不再有任何闸读这三列（定稿只走 {@code DRAFT} 那一条边），
      * 还是 {@code DRAFT} 的行本来就要重新成文才能定稿。
      *
-     * <p>⚠️ 新建（还没成过文）的报告上三列也都是 {@code NULL}，不是 0：
+     * <p>⚠️ 新建（还没成过文）的报告上这几列也都是 {@code NULL}，不是 0：
      * 一份还不存在的 Word 上没有东西可数，说「0 个」等于宣称数过了。
      * 前端 {@code valueMissingText} / {@code placeholderRemainingText} 对 {@code null}
      * 一律返回破折号（那两个分支在脚本 31 之前是<b>不可达</b>的，因为列是 {@code NOT NULL}），
@@ -486,6 +494,57 @@ public class QlzgReportDO extends TenantBaseDO {
      * <p>📌 脚本 23 补的列；脚本 31 把它改成可空并清掉存量行上的假 0。
      */
     private Integer valueMissingCount;
+
+    /**
+     * 🔴 成文产物上印出来的<b>空占位符</b>处数：冒号后面紧跟句读（{@code 实际查勘地址为：。}）。
+     * {@code NULL} 表示这一份产物<b>从来没被数过</b>
+     *
+     * <h4>🔴 为什么 {@link #valueMissingCount} 数不到它</h4>
+     * 那一列数的是<b>模型键</b>：某一格在 {@code qlzg_report_field} 里没有值。
+     * 而参照件里那处 {@code 实际查勘地址为：。} 的模型值<b>不是空的</b> ——
+     * 它是一整句话术，句尾那个位置本来就该由别的字段补上，而那个字段没被绑进来。
+     * 于是模型侧一切正常、纸上留了一个空位，
+     * 🔴 而这正是「交付给客户的报告在自己内部说谎」那一族里最不像缺陷的一种：
+     * 它连一个标记都没印，读者只会以为是排版漏了一行。
+     *
+     * <p>🔴 判据是<b>纸面</b>的（在渲染产物上数标点形状），不是模型的。
+     * 刻意<b>不</b>判「段落以冒号结尾」：{@code 评估假设如下：} 是完全合法的写法，
+     * 判它会让每一份报告都命中，而一条恒红的检查会被要求关掉。
+     * 扫描器是 {@code QlzgRenderResidueScanner}，与 {@link #markMissingCount} 同一趟。
+     *
+     * <p>⚠️ {@code NULL} 与 {@code 0} 的区别、以及定稿闸对 {@code NULL} 不放行这一整套语义，
+     * 集中写在 {@link #placeholderScanHits} 那一节 —— 五列踩的是同一个坑，理由不抄两遍。
+     *
+     * <p>📌 脚本 43 补的列，R55（BLOCK）读它。在此之前纸面上的空占位符
+     * <b>既不拦定稿、也没有任何一条规则看它</b>。
+     */
+    private Integer emptyPlaceholderCount;
+
+    /**
+     * 🔴 成文产物上 {@code 【缺值】} 与 {@code 【未映射】} 两个标记的<b>纸面出现次数</b>。
+     * {@code NULL} 表示这一份产物<b>从来没被数过</b>
+     *
+     * <h4>🔴 与 {@link #valueMissingCount} 的差别不是重复，是<b>取样面</b></h4>
+     * 那一列数的是<b>去重后的模型键个数</b>，而 {@code QlzgReportRenderModel#putTable}
+     * <b>只在整张表为 null / 空时</b>才往 {@code missing} 里加一条 ——
+     * 🔴 于是一张 22 行、其中 9 格印着 {@code 【缺值】} 的表，对那一列的贡献是 <b>0</b>。
+     * 14 张表里 8 张是标签驱动的，而 {@code QlzgReportTableBuilder} 的 javadoc 承诺
+     * 「键写错就印【缺值】，R55（BLOCK）会抓住」—— 本列就是让那句承诺成立的那一半。
+     *
+     * <p>🔴 所以本列<b>必须</b>数表格单元格（含嵌套表），只扫段落的话那句承诺仍然是空的。
+     * 这也是它与 {@link #placeholderScanHits} 不合并的理由：那一个认花括号、
+     * 这两个标记刻意<b>不是</b>花括号形状（理由写在 {@code QlzgReportRenderModel} 的类注释里），
+     * 于是两个探测器在纸上找的是完全不同的东西。
+     *
+     * <p>⚠️ 数的是<b>出现次数</b>不是「有几格」：同一个标记在四十页里出现十次就是 10。
+     * 与 {@link #valueMissingCount} 刻意不同口径 —— 那一列回答「有几件事要做」，
+     * 这一列回答「纸上有几处要改」，而 R55 的命中说明是给评估师拿着去 Word 里找的。
+     *
+     * <p>⚠️ {@code NULL} 与 {@code 0} 的区别见 {@link #placeholderScanHits} 那一节。
+     *
+     * <p>📌 脚本 43 补的列，R55（BLOCK）读它。
+     */
+    private Integer markMissingCount;
 
     /**
      * 🔴 成文之后字段值<b>又改过</b>：{@code 0} 那份 Word 就是库里的值，{@code 1} 不是

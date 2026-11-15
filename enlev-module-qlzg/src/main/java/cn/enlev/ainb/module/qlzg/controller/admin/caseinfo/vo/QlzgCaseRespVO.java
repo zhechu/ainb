@@ -110,6 +110,35 @@ public class QlzgCaseRespVO {
     @Schema(description = "建筑结构", example = "钢混")
     private String structure;
 
+    // ============ 以下 8 个是报告「可比实例主要情况表」的行，🔴 不是修正因子 ============
+    // 与 QlzgCaseSaveReqVO 里同名的 8 个字段是同一批数据（脚本 45 加的 8 个列）。
+    // 🔴 它们【只被】QlzgReportTableAssembler 读去填 case_main_table 的格子，
+    //    不参与 C_k 的聚合、不参与打分、不参与召回。改动这里等于改报告纸面的一格。
+
+    @Schema(description = "户型", example = "3室2厅1厨2卫")
+    private String houseLayout;
+
+    @Schema(description = "建筑类型。🔴 与 purpose（用途）<b>不是一回事</b>", example = "住宅")
+    private String buildingType;
+
+    @Schema(description = "权属情况。🔴 与 rightType（权利性质）<b>不是一回事</b>", example = "完全产权，权属明确")
+    private String ownershipCondition;
+
+    @Schema(description = "交易方式", example = "中介处协商买卖")
+    private String transactionMode;
+
+    @Schema(description = "付款方式", example = "贷款")
+    private String paymentMode;
+
+    @Schema(description = "融资条件", example = "常规融资")
+    private String financingCondition;
+
+    @Schema(description = "交易税费负担", example = "各自承担")
+    private String taxBurden;
+
+    @Schema(description = "交易目的", example = "无急买急卖情况")
+    private String transactionPurpose;
+
     @Schema(description = "原始来源直链，可空", example = "https://hz.lianjia.com/chengjiao/103112345678.html")
     private String originUrl;
 

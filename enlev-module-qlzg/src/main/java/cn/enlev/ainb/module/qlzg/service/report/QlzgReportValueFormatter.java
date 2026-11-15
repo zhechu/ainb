@@ -31,13 +31,27 @@ import java.util.Locale;
  * {@code QlzgReportFieldDO} 的类注释里那条「不用一列 varchar 存所有值」的理由，
  * 说的正是「{@code 1,200,000.00} 与 {@code 1200000} 会被当成两个不同的值」。
  * 四态存值已经把这件事在<b>库里</b>解决了，而格式化要是再把逗号加回去，
- * 就等于在<b>纸上</b>把它重新制造出来：R07（大写与小写一致性）比的是
- * {@code QlzgMoneyWords.toWords(valueNum)} 与纸上那一串，
- * 而 {@link #parseForWords} 拿到带逗号的串会解析失败。
+ * 就等于在<b>纸上</b>把它重新制造出来。
+ *
+ * <p>🔴 具体后果（这一段原来写的机制是<b>错的</b>，已核过代码更正 ——
+ * 原话说「R07 比的是 {@code QlzgMoneyWords.toWords(valueNum)} 与纸上那一串」，
+ * 而 R07 压根不调 {@code toWords}：那个方法只有
+ * {@code QlzgCalcResultServiceImpl}（算 {@code final_value_in_words}）与
+ * {@code QlzgCalcSheetExporter} 两个调用方。照旧注释去查的人会跑到「大写生成」上去，
+ * 而真的链条在<b>小写</b>那一侧）：{@code QlzgRuleFactLoader#putRenderedNumber}
+ * 用 {@link #parseForWords} 把 {@code total_price} 的<b>渲染结果</b>解析回数值，
+ * 而 {@code parseForWords} 是裸的 {@code new BigDecimal(text)} —— 带逗号就抛、
+ * 返回 {@code null}、于是 {@code fields.total_price.rendered} 这个键<b>整个不放</b>
+ * （{@code CONDITIONAL_FACTS} 那一族的纪律），R07 的 {@code matchesNumeric}
+ * 要求 {@code totalPrice instanceof BigDecimal}，拿不到就恒为假 ⇒
+ * 一条 <b>BLOCK</b> 规则恒命中，而命中说明读作「大写与小写不一致」。
  *
  * <h3>🔴 取不到值时返回 {@code null}，<b>不</b>返回空串、也<b>不</b>回退到别的那一态</h3>
  * 回退的话，「一个 TEXT 字段被误写成 AMOUNT」这件事就在渲染里被悄悄修好了，
  * 而库里两态并存的状态留了下来——下一个人读到的是哪一态取决于代码里的判断顺序。
+ * 🔴 这<b>不是</b>假想形状：{@code amount_in_words} 就中过一次
+ * （脚本 06 声明 AMOUNT、值是中文大写、存量 8 行全存 {@code value_str}），
+ * 见 {@code QlzgReportFieldKindEnum#AMOUNT} 的注释与脚本 47。
  * 返回 {@code null} 让调用方（{@code QlzgReportRenderModel}）把它记成一条
  * <b>缺值</b>发现项，那是能被人看见的。
  * 🔴 空串更坏：poi-tl 会把占位符替换成空，纸上留白，

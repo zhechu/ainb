@@ -118,8 +118,15 @@ class QlzgRuleDemandedSectionsTest {
         //    那时引擎会按纪律 (a) 让整次运行 FAILED（响的）。
         //    在这里把它收进来的话，闸 B 会多报一条「这一节缺位置」，
         //    而评估师在品类管理页上翻遍章节树也找不到那个码
+        // 🔴 例子刻意用 S99 而不是随手编一个：它是
+        //    QlzgPlatformTemplateFactory.FALLBACK_SECTION_CODE（补位节），
+        //    【确实】会被写进模板字节、也【确实】不在 SECTION_CODES 里
+        //    （QlzgRuleFactKeysTest 钉着这一条）。所以「长得像章节码、却不在词表里」
+        //    在生产上是真实存在的形状，不是假想的
+        // ⚠️ 这里原先用的例子是 S16，2.0 把它加进词表之后那条例子就失效了 ——
+        //    改例子，【不要】放宽断言
         Map<String, Set<String>> demanded = QlzgRuleDemandedSections.demandedByRule(List.of(
-                rule("R94", "BLOCK", 1, "sections.S16.textLen > 0"),
+                rule("R94", "BLOCK", 1, "sections.S99.textLen > 0"),
                 rule("R95", "BLOCK", 1, "sections.S07A_1.textLen > 0")));
 
         assertTrue(demanded.isEmpty(), "实际是：" + demanded);

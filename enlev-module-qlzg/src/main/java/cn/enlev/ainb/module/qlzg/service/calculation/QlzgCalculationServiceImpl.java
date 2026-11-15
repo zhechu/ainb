@@ -235,8 +235,22 @@ public class QlzgCalculationServiceImpl implements QlzgCalculationService {
         //    ⚠️ 计算成果表 Excel <b>不</b>受影响：QlzgCalcSheetExporter 的 CALC 批
         //    按 source_type 过滤、PARAM 批走 snapshot.getProvenanceId()，
         //    两条路都没读这一列的 PARAM 段 —— 别把这条缺陷写成「Excel 印错了依据」
+        // 🔴 案例名次【与⑤同源】：candidateMap 在②就由 indexCandidates 按召回名次建好，
+        //    ⑤ 的 match.setSort(candidate.getRank()) 取的正是它，这里也取它。
+        //    绝不在这里重算一遍名次 —— 两份算法一旦分叉，frozen_value_json 的键
+        //    就与 case_match.sort 指向不同案例，引擎会为名次 3 读名次 2 的系数：
+        //    不报错、数字接近、报告照出，而那三个数要归档 30 年。
+        //    ⚠️ 只装【被终选】的案例：未选中的那些也会写 case_match 行（selected=NO），
+        //    但它们不参与算式，逐案系数里不该有它们的键
+        Map<Long, Integer> caseSortById = new LinkedHashMap<>();
+        for (Long caseId : decision.selectedCaseIds()) {
+            QlzgCaseRecallResult.ScoredCandidate candidate = candidateMap.get(caseId);
+            if (candidate != null && candidate.getRank() != null) {
+                caseSortById.put(caseId, candidate.getRank());
+            }
+        }
         paramSnapshotService.freeze(new QlzgParamSnapshotService.FreezeCommand(
-                calculationId, null, subject.getId(), requiredKeys, items));
+                calculationId, null, subject.getId(), requiredKeys, items, caseSortById));
         List<QlzgParamSnapshotDO> snapshots =
                 paramSnapshotService.getSnapshotListByCalculationId(calculationId);
         // 🔴 顺序 = 快照 id 升序 = freeze 的冻结顺序（selectListByCalculationId 按 id 排，

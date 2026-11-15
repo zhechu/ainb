@@ -102,7 +102,8 @@ public final class QlzgTemplateGateB {
      *
      * <p>🔴 抽出来的唯一理由是<b>不想为了一句 yes/no 去拉字节</b>：
      * {@code QlzgTemplateDesignServiceImpl} 要在启动时判断一份<b>已发布、且任何人都改不了</b>的
-     * 平台公共模板是不是过不了这一道（见那里的 {@code republishPresetWhenItFailsGateB}）。
+     * 平台公共模板是不是过不了这一道（见那里的 {@code republishPresetWhenItLagsBehindTheCategory}，
+     * 本方法是它两条判据里的第一条）。
      * 那三个输入 —— 映射、章节树、规则集 —— 一个是模板行上的 {@code json} 列、
      * 两个已经随品类事实装载好了；而字节在对象存储里，走 {@link #runStatic}
      * 就得先 {@code readTemplateBytes} 再让 POI 解析一遍，
@@ -266,13 +267,21 @@ public final class QlzgTemplateGateB {
      * 里那个 {@code scope} 键（{@link QlzgParamScopeEnum}）：
      * <ul>
      * <li>{@code TECHNICAL}（四十页技术报告）：{@code REPORT_FIELD} 的 6 个
-     *     + {@code SUBJECT_ATTR} 的 10 个 = <b>16 个全要</b>；</li>
+     *     + {@code SUBJECT_ATTR} 的 7 个 = <b>13 个全要</b>；</li>
      * <li>{@code RESULT}（给委托方的两页纸）：只要 {@code REPORT_FIELD} 那 6 个
      *     （评估总价 / 单价 / 大写 / 基准日 / 报告日 / 有效期）。</li>
      * </ul>
-     * 🔴 结果报告<b>刻意不要求</b>标的属性那 10 个：两页纸装不下，
+     * 🔴 结果报告<b>刻意不要求</b>标的属性那 7 个：两页纸装不下，
      * 而要求了的话<b>每一份结果报告模板都永远发布不了</b> ——
      * 那不是一个警告，是一个把 §11.17.2 明确要求的第二种交付物整个堵死的硬故障。
+     *
+     * <p>🔴 那个「7」是<b>脚本 48 之后</b>的数（此前是 10，全要 16）：住宅抵押品类有
+     * <b>10</b> 个 {@code required=true} 的 {@code SUBJECT_ATTR}，其中 {@code city_code}
+     * / {@code district_code} / {@code area_type} 三个标了 {@code report_visible=false}。
+     * 它们是机器读的内部码（召回第 1 层的 SQL 硬过滤、参数查表的辖区阶梯、
+     * 比较法算式的面积口径），必填与校验一个都不能松，
+     * 但「城市：510100」不该印在委托方拿到的纸上 —— 参照件里也没有这样的独立行。
+     * 判据与三条被否决的替代修法见 {@link QlzgParamSchemaItem#hiddenFromReport()}。
      *
      * <p>🔴 {@code PARAM} scope 的项<b>一律不参与</b>本检查：
      * 那是测算引擎的输入（资本化率、重置成本），
@@ -302,12 +311,12 @@ public final class QlzgTemplateGateB {
      * {@link QlzgPlatformTemplateFactory} 的补位逻辑<b>共用它</b>
      *
      * <p>🔴 为什么必须是同一个方法而不是各写一份：平台公共模板是<b>由工厂生成、
-     * 再由闸 B 校验</b>的。两边对必填集的理解一旦漂开（比如工厂按 16 个补位、
-     * 闸 B 按 15 个检查），得到的不是报错，而是一份「平台自己出的预置模板
+     * 再由闸 B 校验</b>的。两边对必填集的理解一旦漂开（比如工厂按 13 个补位、
+     * 闸 B 按 12 个检查），得到的不是报错，而是一份「平台自己出的预置模板
      * 通不过平台自己的闸」—— 而 §11.17.4 的来源 3（「从公共模板复制为机构模板再改」）
      * 是评估师最常走的那条路，它会在第一步就断掉。
      *
-     * @param reportType  {@code null} 时按最严的 {@code TECHNICAL} 处理（16 个全要）
+     * @param reportType  {@code null} 时按最严的 {@code TECHNICAL} 处理（13 个全要）
      * @param paramSchema 品类 {@code param_schema} 的全部项，可空
      * @return 必须有位置的项，<b>保持 {@code paramSchema} 的原顺序</b>
      */
@@ -320,6 +329,23 @@ public final class QlzgTemplateGateB {
         List<QlzgParamSchemaItem> required = new ArrayList<>();
         for (QlzgParamSchemaItem item : paramSchema) {
             if (!Boolean.TRUE.equals(item.getRequired()) || item.getKey() == null) {
+                continue;
+            }
+            // 🔴 因素项【不产生必填位】：53 个因素系数刻意不作为占位符出现，
+            //    它们只通过 factor_compare_table 整张表渲染。漏掉这一句的话，
+            //    机构把某个因素项标成 required=true（或脚本 36 之后有人这么改）
+            //    就会让反向检查报「模板缺 53 个字段」，而平台预置模板是【工厂生成】的，
+            //    工厂同样不会补这 53 个位 —— 结果是平台自己出的模板通不过平台自己的闸，
+            //    §11.17.4 那条「从公共模板复制再改」的路第一步就断掉
+            if (item.factorItem()) {
+                continue;
+            }
+            // 🔴 标了 report_visible=false 的内部键【不产生必填位】：city_code /
+            //    district_code / area_type 三个机器码仍然必填、仍然校验、仍然进投影，
+            //    只是不上纸。漏掉这一句的话它们会被工厂的补位节 S99 捞回去 ——
+            //    纸上多出一章「其他必要信息」，内容还是「城市：510100」那三行，
+            //    正是脚本 35 纪律 5 当初要消灭的形状【原样回来】
+            if (item.hiddenFromReport()) {
                 continue;
             }
             QlzgParamScopeEnum scope = item.scopeEnum();

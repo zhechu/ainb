@@ -38,6 +38,17 @@ import java.util.Set;
  * 只留一个的话，另一个方向上就会静默漂 —— 而「38」这个数恰好等于脚本 07 的原文，
  * 所以写死它<b>看起来</b>是对的，这正是它危险的地方。
  *
+ * <p>🔴 脚本 43 又加了 <b>7</b> 条（R49–R55，全部 {@code enabled = 1}），
+ * 于是生效状态变成 <b>36 开 / 19 关 / 55 条</b>。
+ * ⚠️ 交接文档 §10.7 与 §8.3 写的是 <b>34 / 19 / 53</b>，那两个数是<b>算错了的</b>
+ * （29 + 7 = 36、48 + 7 = 55），照它改守卫会在第一天就红。
+ * 🔴 而「照文档的字面数字改」在这里恰恰是最坏的做法：那三个数<b>是字面量、不是算出来的</b>，
+ * 它们唯一的价值就是「与数据 independently 对得上」。
+ * 拿一个抄错的数字去当基准，等于把守卫的比对基准与它要比对的事实写成同一个来源 ——
+ * 恒绿，而规则集此后可以随便动。所以以守卫<b>实际报出来的数</b>为准，文档那两个数作废。
+ * 📌 {@code QlzgSeedRulePinTest} 的 {@code EXPECTED_RULE_COUNT = 48} <b>一个字不改</b>：
+ * 它钉的是脚本 07 那一份种子，脚本 43 是另一份。
+ *
  * <p>🔴 判据只有一条，且<b>刻意从严</b>：一条规则只有在它 expr 引用的
  * <b>每一个</b>事实都能真算出来时才启用。「一半能算、另一半不能」也算不启用 ——
  * 半条检查比没有检查更危险，因为它在清单上显示成一条完整的、绿色的规则：
@@ -47,7 +58,8 @@ import java.util.Set;
  * <p>🔴 这个从严判据由 {@code QlzgRuleEnablementGuardTest} 双向钉住：
  * <ul>
  * <li>正向：{@link #unavailable()} 里的每一个事实，引用它的规则必须 {@code enabled = 0}；</li>
- * <li>反向：48 条 expr 与两个模板列里出现的每一个事实名，必须在 {@link #keys()} 里。</li>
+ * <li>反向：全部 expr（脚本 43 之后是 55 条）与两个模板列里出现的每一个事实名，
+ *     必须在 {@link #keys()} 里。</li>
  * </ul>
  * 反向那一路才是本类真正的价值：新增一条规则而忘了给 loader 加事实，
  * 后果<b>不是报错</b>，是每一份报告都复核失败（脚本 07 纪律 (a)），
@@ -188,7 +200,8 @@ public final class QlzgRuleFactKeys {
     // ==================== 章节码 ====================
 
     /**
-     * 全部 23 个章节码，来源是脚本 06 灌进 {@code qlzg_category.section_schema} 的那一棵树
+     * 全部 38 个章节码，来源是脚本 06 灌进 {@code qlzg_category.section_schema} 的那一棵树
+     * （2.0 的形状由脚本 35 给出，{@code schema_version = RE_MORTGAGE_RES-2.0}）
      *
      * <p>🔴 {@code sections.<CODE>.textLen} 要为<b>每一个</b>码供值，缺的填 0
      * （脚本 07 处置 2 原话）。理由：expr 里的 {@code sections.S07A.textLen > 0}
@@ -202,13 +215,24 @@ public final class QlzgRuleFactKeys {
      * 换一个品类新增一个章节码时，本表要<b>手工</b>加一行 ——
      * 而那次手工加行正是让人停下来想一想「新章节该由哪条规则守」的机会。
      *
-     * <p>🔴 这 23 个是<b>库里的真码</b>（{@code qlzg_report_section.section_code} 存的就是它们），
+     * <p>🔴 这 38 个是<b>库里的真码</b>（{@code qlzg_report_section.section_code} 存的就是它们），
      * 而<b>不是</b> env 键的第二段。两者差一个字符，见 {@link #envCodeOf}。
+     *
+     * <p>🔴 顺序按<b>码</b>排、子码紧跟父码，与 {@code sort} 的文档顺序<b>刻意不同</b>：
+     * {@code sort} 说的是「谁在前谁在后」（S16 致估价委托人函 = 50，排在最前），
+     * 而本表要的是「按码找得到」。两种顺序混成一份清单的话，调一次 sort 就得动词表，
+     * 而词表一动 {@code QlzgRuleFactKeysTest} 与脚本 35 的比对就一起漂。
      */
     public static final List<String> SECTION_CODES = List.of(
-            "S01", "S02", "S03", "S04", "S05", "S06",
-            "S07", "S07-1", "S07-2", "S07-3", "S07-4", "S07-5", "S07A", "S07B",
-            "S08", "S08-1", "S09", "S10", "S11", "S12", "S13", "S14", "S15");
+            "S01", "S02",
+            "S03", "S03-1", "S03-2", "S03-3",
+            "S04", "S05", "S05A", "S06",
+            "S07", "S07-1",
+            "S07-1-1", "S07-1-2", "S07-1-3", "S07-1-4",
+            "S07-1-5", "S07-1-6", "S07-1-7",
+            "S07-2", "S07-3", "S07-4", "S07-5", "S07A", "S07B",
+            "S08", "S08-1", "S09", "S10", "S11", "S12", "S13", "S14", "S15",
+            "S16", "S17", "S18", "S19");
 
     /**
      * 章节真码 → env 键的第二段：{@code -} 换成 {@code _}
@@ -217,8 +241,9 @@ public final class QlzgRuleFactKeys {
      * {@code sections.S07-1.textLen} 抛
      * {@code ExpressionSyntaxErrorException: unexpect token '1.'}，
      * 因为它把 {@code -} 当减号，读成 {@code sections.S07 - 1.textLen}。
-     * 而 23 个真码里有 <b>6 个</b>带连字符（{@code S07-1…S07-5}、{@code S08-1}），
-     * 它们全部来自脚本 06 灌进 {@code section_schema} 的那棵树 —— 不是本类能改的。
+     * 而 38 个真码里有 <b>16 个</b>带连字符（{@code S03-1…S03-3}、{@code S07-1…S07-5}、
+     * {@code S07-1-1…S07-1-7}、{@code S08-1}），
+     * 它们全部来自灌进 {@code section_schema} 的那棵树 —— 不是本类能改的。
      *
      * <p>🔴 于是 env 里存的是 {@code sections.S07_1.textLen}，loader 从库里读出
      * {@code S07-1} 之后<b>必须</b>过一遍本方法。漏过的表现是「那一节永远 textLen = 0」：
@@ -228,10 +253,18 @@ public final class QlzgRuleFactKeys {
      * 于是它在<b>编译期</b>就炸，而报错指着「表达式语法错误」，
      * 排查的人会去改 expr，怎么改都改不对。
      *
+     * <p>🔴 三层码归一出<b>双下划线</b>（{@code S07-1-1} → {@code sections.S07_1_1.textLen}），
+     * 而 aviator <b>认</b>它 —— 这一点此前从来没被验证过（既有的连字符码只归一出<b>一个</b>下划线），
+     * 所以 2.0 的树种下去之前先钉住了：{@code QlzgRuleExprSandboxTest
+     * #aThirdLevelSectionCodeCompilesOnlyAfterTheHyphenIsNormalized}。
+     * 那条测试同时证明「带连字符的真码<b>编译不过</b>」，
+     * 也就是<b>本方法不是装饰</b> —— 删掉它编译期不报错（只是字符串替换），
+     * 运行期才在每一条读章节事实的规则上炸。
+     *
      * <p>🔴 这个映射是<b>双射</b>，由下面的静态初始化块守着：
      * 只要有一个真码本身就含 {@code _}，两个不同的码就会映到同一个 env 键，
      * 后写的赢 —— 那正是「判定用了 A 节的正文、展示给人看的是 B 节的」的形状，
-     * 而它一次都不报错。当前 23 个码没有一个含下划线，所以直接抛出来是安全的。
+     * 而它一次都不报错。当前 38 个码没有一个含下划线，所以直接抛出来是安全的。
      */
     public static String envCodeOf(String sectionCode) {
         return sectionCode == null ? null : sectionCode.replace('-', '_');
@@ -290,6 +323,34 @@ public final class QlzgRuleFactKeys {
                 "qlzg_project.procedure_limited + procedure_limit_reason"));
         facts.add(new Fact("report.restrictionDisclosed", Kind.BOOL, true,
                 "S08 节文本的三段披露判定，与 sections.S08.* 同源"));
+        // 🔴 R54 的三个事实（脚本 43）。前两个是判定，第三个是展示 —— 与
+        //    sections.missingRequiredCount / missingRequiredCodes 那一对是同一个形状：
+        //    命中说明要能【点名】是哪几组没择一，只给个数的话评估师得自己在 40 页里找
+        facts.add(new Fact("report.mutuallyExclusiveUnchosenCount", Kind.COUNT, true,
+                "p.groups 里【一个选项都没在正文出现】的组数（R54：漏填那一半）"));
+        facts.add(new Fact("report.mutuallyExclusiveBothChosenCount", Kind.COUNT, true,
+                "p.groups 里【两个及以上选项同时出现】的组数（R54：没择一那一半）"));
+        facts.add(new Fact("report.mutuallyExclusiveOffendingGroups", Kind.TEXT, true,
+                "上面两批组的选项原文（顿号连接），展示用"));
+        // 🔴 R55 的两个事实（脚本 43）。它们与相邻那三个计数【采样面各不相同】，
+        //    三个理由分别写在 QlzgReportDO 那三列的注释里，一句话版本：
+        //    placeholderRemaining / placeholderScanHits 认花括号，
+        //    value_missing_count 数的是【模型键】（整张表为 null 才加一条），
+        //    而这两个数的是【纸上】印出来的东西（含表格单元格与页眉页脚）
+        facts.add(new Fact("report.emptyPlaceholderCount", Kind.COUNT, true,
+                "qlzg_report.empty_placeholder_count（脚本 43 补），成文时由 QlzgRenderResidueScanner 扫产物写；"
+                        + "数的是「实际查勘地址为：。」这类冒号后直接跟句读的空位"));
+        facts.add(new Fact("report.markMissingCount", Kind.COUNT, true,
+                "qlzg_report.mark_missing_count（脚本 43 补），同上那个扫描器写；"
+                        + "数的是纸上【缺值】/【未映射】出现的次数，覆盖表格单元格"));
+        // 🔴 R50 的护栏（脚本 43，交接文档 §10.3 之外新加的一个事实键）。
+        //    市场背景（S17）与最高最佳利用（S18）只在技术报告里，
+        //    而 QlzgRuleDemandedSections 只把【启用中的 BLOCK】规则点名的章节码
+        //    拽进结果报告模板 —— R50 是 WARN，拽不进去，
+        //    于是没有这一个事实的话 R50 对每一份结果报告与测算成果表恒红。
+        //    三档取值见 QlzgReportTypeEnum；理由与判据形状的取舍写在装载器 putReportAndProject
+        facts.add(new Fact("report.reportType", Kind.TEXT, true,
+                "qlzg_report.report_type（TECHNICAL / RESULT / CALC_SHEET），R50 用它把判定面收窄到技术报告"));
         // 展示用
         facts.add(new Fact("report.reportNo", Kind.TEXT, true, "qlzg_report.report_no"));
         facts.add(new Fact("report.baseDate", Kind.DATE, true, "qlzg_project.base_date"));
@@ -314,18 +375,43 @@ public final class QlzgRuleFactKeys {
         facts.add(new Fact("category.schemaVersion", Kind.TEXT, true,
                 "QlzgSectionSchema.parseJson(...).version()"));
 
-        // ---------- subject.*（R38–R42 全部 enabled=0，迭代 I21/I22） ----------
+        // ---------- subject.* ----------
+        // 🔴 分成两批，两批的 available 恰好相反，别把它们看成同一批：
+        //    前 4 条是脚本 43 的 R49 / R51 / R52 新加的，【真的产出】；
+        //    后 7 条是 R38–R42（全部 enabled=0，迭代 I21/I22）引用的，【仍然没有数据源】
+        facts.add(new Fact("subject.remainingYears", Kind.NUMBER, true,
+                "qlzg_subject_index 里 attr_key = remaining_years 那一行的 attr_value_num"
+                        + "（脚本 49 补的 param_schema 项与投影行），即报告正文写的那个剩余年期"));
+        facts.add(new Fact("subject.remainingYearsFromCertDate", Kind.NUMBER, true,
+                "按 (证载终止日期 − 价值时点) / 365 保留两位算出来的剩余年期，"
+                        + "证载终止日期取 qlzg_subject_index 里 attr_key = cert_end_date 那一行的 attr_value_date，"
+                        + "价值时点取 qlzg_project.base_date；任一侧缺日期时值是 null（键照放，"
+                        + "R49 的 expr 靠 == nil 那两半放过它，理由见装载器那个同名方法的注释）"));
+        facts.add(new Fact("subject.builtYearConsistencyMismatchCount", Kind.COUNT, true,
+                "终选案例里【建成年代与标的不同、而因素表上 factor_built_year 那一项的系数是 100 或空】的条数（R51）"));
+        facts.add(new Fact("subject.structureMismatchUncorrectedCount", Kind.COUNT, true,
+                "因素表上 factor_building_structure 那一项【对象取值与案例取值不同、而系数是 100 或空】的条数（R52）"));
         facts.add(new Fact("subject.rightScopeContainsOwnership", Kind.BOOL, false,
                 "I21。要从 qlzg_subject.attrs 派生，而 attrs 的键名口径由品类的 param_schema 定"));
         facts.add(new Fact("subject.dataRightKindsDeclaredCount", Kind.COUNT, false, "I21，同上"));
         facts.add(new Fact("subject.coreTechDisclosureMissingCount", Kind.COUNT, false, "I21，同上"));
         facts.add(new Fact("subject.mineScale", Kind.TEXT, false, "I22，同上"));
-        facts.add(new Fact("subject.remainingServiceYears", Kind.NUMBER, false, "I22，同上"));
+        // 🔴 这一个【刻意没有】随 R49 一起打开，而交接文档 §10.3 那句「顺带打开
+        //    subject.remainingServiceYears」是把它与 remainingYears 当成了同一个东西 —— 不是：
+        //    remainingServiceYears 是 R41 的【矿山】剩余服务年限（可采储量 ÷ 年开采量），
+        //    R49 要的是【不动产】剩余年期（证载终止日期 − 价值时点）。
+        //    两者数据源、口径、适用品类全都不同，共用一个键的话
+        //    R41 解封那天它会读到不动产的年期，而那条 expr 判的是
+        //    「 minescale 非小型时剩余服务年限 ≥ 5」—— 一个恒真的判定，且不报错。
+        //    所以这里新增 remainingYears，本键留在 available = false。
+        facts.add(new Fact("subject.remainingServiceYears", Kind.NUMBER, false,
+                "I22，同上。注意：它与 subject.remainingYears 不是一回事"
+                        + "（那一个是矿山剩余服务年限，这一个是 R49 的不动产剩余年期），不要合并"));
         facts.add(new Fact("subject.forestMethodIllegalCount", Kind.COUNT, false, "I22，同上"));
         facts.add(new Fact("subject.forestAgeClass", Kind.TEXT, false, "I22，展示用，同上"));
 
         // ---------- sections.* ----------
-        // 🔴 textLen 要为 23 个码【全部】供值，缺的填 0，理由见 SECTION_CODES 的注释
+        // 🔴 textLen 要为【全部】码供值，缺的填 0，理由见 SECTION_CODES 的注释
         // 🔴 键的第二段一律走 envCodeOf：库里是 S07-1，env 里只能是 S07_1（aviator 解析不了连字符）
         for (String code : SECTION_CODES) {
             facts.add(new Fact("sections." + envCodeOf(code) + ".textLen", Kind.COUNT, true,
@@ -379,8 +465,25 @@ public final class QlzgRuleFactKeys {
         //       它要抓的正是「expr 被改过、把某个事实甩掉了，而词表里没人注意到」。
         //       那条断言现在指着这一处报过红，所以这里的痕迹是【这段注释】，不是那个键。
         //    🔴 哪天真要判矛盾，就把它加回来、同时给数据源；不要只加键。
-        //    ⚠️ R27 命中说明里那个「当前多少字」用的是 sections.S09.textLen（23 个章节码各一条，
-        //       见本类 SECTION_CODES 那段），不需要为 R27 单独加事实。
+        //
+        //    📌 交接文档 §10.5 提过一次「S18（最高最佳利用分析）在脚本 35 落地之后，
+        //       就应该把这个事实键加回来」—— 2026-11-11 按它逐条核过，【仍然不加】，
+        //       理由是 S18 补上的是【一节正文】，不是【一个前提的数据源】：
+        //       它没有 use_premise 这一列，也没有任何一处把「最高最佳使用是 X」存成可比的值，
+        //       于是「S09 的假设与测算矛盾」这个判定今天能写出来的实现只有两种，
+        //       而两种都比不加更坏：
+        //       ① 在 S09 / S18 的正文里挖禁语 —— 那是把 R27 刚被脚本 22/24 收窄掉的判定面
+        //          换个键名放回来，而 R27 是 BLOCK，收窄的理由（判据没有数据源）一个字没变；
+        //       ② 让机构自己配一张矛盾词表 —— 要新的配置管线，且同样要放宽 R27。
+        //       而「只加键」这条路是【走不通的，不是不划算】：
+        //       available = true 而 loader 不产出 ⇒ selfCheck 抛 ⇒ 每一份报告整次复核 FAILED（风险 #7）；
+        //       available = false 而没有任何【停用】规则引用它 ⇒
+        //       QlzgRuleEnablementGuardTest#everyUnavailableFactIsOnlyReferencedByDisabledRules
+        //       的孤儿断言直接红（R27 是 enabled = 1，引它则撞第一条断言）。
+        //       ⇒ 真要加，动作是「先给 use_premise 一个结构化落点（新列或 param_schema 项），
+        //          再声明 + loader 产出 + 放宽 R27」四件事一起做，属后续迭代。
+        //    ⚠️ R27 命中说明里那个「当前多少字」用的是 sections.S09.textLen
+        //       （SECTION_CODES 里【每个】码都自动有一条），不需要为 R27 单独加事实。
         facts.add(new Fact("sections.S11.manualCaseDisclosedCount", Kind.COUNT, true,
                 "S11「特别事项说明」里手动录入案例的披露条数（R47）"));
         facts.add(new Fact("sections.S12.hasScope", Kind.BOOL, true, "使用限制三段之一：报告使用范围"));
@@ -476,6 +579,24 @@ public final class QlzgRuleFactKeys {
                         + "机构把单价改成按整数元渲染时，余量自动变成 0.5 × 面积，规则不用跟着改。"
                         + "它是【条件性】的：单价或面积缺任何一格时这个键也不放，"
                         + "见 QlzgRuleFactLoader.CONDITIONAL_FACTS"));
+        // 🔴 R53 这一个【依赖 p.scaleYuanWan】，所以它不在 loader 里算，
+        //    而在 QlzgRuleFacts.envFor 里按需算（PARAM_DEPENDENT_KEYS 之一）。
+        //    理由与 calc.determinationReasonBanOnly 完全同形：机构在配置页把 2 改成 3，
+        //    复核结果必须跟着变。用平台默认口径算一次的话，
+        //    配置页显示 3、判定用的还是 2，全程 200 无异常。
+        // 🔴 「两个及以上来源都拿得到」才可能不为 0：缺的那一个不猜、也不填 0，
+        //    缺值本身由必填字段规则与 R55 判。少一个来源就少一次比对，
+        //    这是如实的（要判「不一致」至少得有两个值），不是放宽。
+        // 📌 qlzg_calc_result.final_value_in_words 刻意【不算】第四个来源（交接文档 §10.4 提过它）：
+        //    它是引擎由 final_value 渲染出来的，带着与②完全相同的数，
+        //    比它只能查出引擎自己的大写转换有没有 bug，查不出报告的取整口径。
+        //    §10.4 那句「R07 的两个源都是同一个人手打的」在③与①之间成立，而②已经是独立的那一支。
+        facts.add(new Fact("calc.totalPriceRoundingMismatchCount", Kind.COUNT, true,
+                "总价的三个来源换算到 p.scaleYuanWan 指定的口径之后【互不相等】的处数（R53）。"
+                        + "三个来源：① fields.total_price 的渲染值（评估师手打）；"
+                        + "② qlzg_calc_result.final_value（测算引擎算出来的）；"
+                        + "③ fields.amount_in_words 的中文大写金额解析回来的数（评估师手打）。"
+                        + "口径是「换算到万元、保留 p.scaleYuanWan 位」，参照件是 2 位"));
 
         // ---------- cases.* ----------
         facts.add(new Fact("cases.selectedCount", Kind.COUNT, true,

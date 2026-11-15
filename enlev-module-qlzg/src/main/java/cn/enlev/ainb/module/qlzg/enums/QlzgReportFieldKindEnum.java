@@ -39,7 +39,27 @@ public enum QlzgReportFieldKindEnum {
     TEXT("TEXT", "文本"),
 
     /**
-     * 金额。报告结论上的那个数，R07 的中文大写一致性校验读它
+     * 金额。🔴 指的是报告结论上那个<b>数</b>（{@code total_price} / {@code unit_price}）：
+     * 存 {@code value_num}，纸上按 {@code param_schema} 的 {@code scale} 格式化
+     *
+     * <p>🔴 <b>不含「中文大写金额」</b>（{@code amount_in_words}），那一格是 {@link #TEXT} ——
+     * 它的值是「壹佰叁拾伍万伍仟肆佰元整」这种<b>散文</b>，走 {@code value_str}。
+     * 这一条曾经写错过，而错法值得记下来：本档的注释原先写的是
+     * 「报告结论上的那个数，R07 的中文大写一致性校验读它」，
+     * 脚本 06 于是给 {@code amount_in_words} 声明了 {@code field_kind='AMOUNT'}
+     * （同一项的 {@code type} 倒是诚实的 {@code STRING}）—— <b>两句互相印证</b>，
+     * 谁都看不出矛盾。实际后果是一条死路：view VO 的 kind 取自 schema，
+     * 前端按 {@code isNumericKind} 选控件 ⇒ 那一格渲成 {@code el-input-number}，
+     * 而种类下拉框只在<b>新增行</b>出现 ⇒ 评估师<b>打不进中文、也从 UI 改不回文本</b>；
+     * 填进去的数字落 {@code value_num}，{@code QlzgReportValueFormatter#format} 按行上的 kind
+     * 把它格式化成 {@code 1,355,453.68} 印在「总价大写」那一行，
+     * {@code QlzgMoneyWords#parseWords} 解析不出来 ⇒ R07（<b>BLOCK</b>）恒命中、
+     * 报告<b>永远定不了稿</b>，而报错文案是「大写与小写不一致」，
+     * 排查方向整个跑到「评估师填错了值」上去。已由脚本 47 更正。
+     *
+     * <p>🔴 所以 R07 的<b>两侧各有各的档</b>：大写侧 {@code amount_in_words} 是 TEXT、
+     * 小写侧 {@code total_price} 是 AMOUNT。「R07 读 AMOUNT」这句只对一半，
+     * 而对的那一半说的是小写侧 —— 别再拿它去推大写侧该是什么档。
      */
     AMOUNT("AMOUNT", "金额"),
 

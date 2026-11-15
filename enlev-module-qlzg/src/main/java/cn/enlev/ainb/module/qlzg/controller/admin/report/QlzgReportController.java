@@ -6,6 +6,8 @@ import cn.enlev.ainb.framework.ratelimiter.core.annotation.RateLimiter;
 import cn.enlev.ainb.framework.ratelimiter.core.keyresolver.impl.UserRateLimiterKeyResolver;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportComposeRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportCreateReqVO;
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveReqVO;
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldMaterialAttachReqVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldPendingRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldRespVO;
@@ -348,6 +350,26 @@ public class QlzgReportController {
     @PreAuthorize("@ss.hasPermission('qlzg:report:update')")
     public CommonResult<Long> saveFieldValue(@Valid @RequestBody QlzgReportFieldSaveReqVO reqVO) {
         return success(reportFieldService.saveFieldValue(reqVO));
+    }
+
+    @PostMapping("/field/save-batch")
+    @Operation(summary = "一次写下一整批格子（约 90 格，逐格保存实测 22 格要 7.99 秒）",
+            description = "🔴 它【不是】「把 N 次校验合成一次」：每一条都走完整的 /field/save 那条校验链，"
+                    + "【闸 A】一格都不跳。为性能把闸 A 挪到批量之外，等于给 90 个格子开一个数值泄漏后门 —— "
+                    + "而本仓没有任何一条复核规则能抓住 AI 编出来的数字。"
+                    + "🔴 要么全写、要么一格不写，所以 succeeded 只有 total 与 0 两个取值，"
+                    + "前端【不要】把它渲染成「成功 61 / 失败 29」那个进度条，那个形状不存在。"
+                    + "🔴 被拒的格子在 failures 清单里，【不抛错】：HTTP 200、body 的 code 也是 0，"
+                    + "所以判成败要读 failures 的长度，不能看 http_code 也不能只看 code。"
+                    + "⚠️ 写入阶段（建溯源行）仍会抛，那时是整体回滚 + code != 0。"
+                    + "🔴 外层 reportId 会【覆盖】每条 item 里的同名列 —— "
+                    + "一条批量请求跨两份报告在结构上写不出来。"
+                    + "⚠️ 权限点沿用 qlzg:report:update（与逐格保存同一个动作），理由同上：新造权限串"
+                    + "会让所有非超管【静默】失去这个能力")
+    @PreAuthorize("@ss.hasPermission('qlzg:report:update')")
+    public CommonResult<QlzgReportFieldBatchSaveRespVO> saveFieldValueBatch(
+            @Valid @RequestBody QlzgReportFieldBatchSaveReqVO reqVO) {
+        return success(reportFieldService.saveFieldValueBatch(reqVO));
     }
 
     @PostMapping("/field/insert-phrase")

@@ -895,6 +895,51 @@ public interface ErrorCodeConstants {
                     + "写不出来的话每一份含这个数的报告都定不了稿。"
                     + "请先核对是否把「万元」当成了「元」填进来");
 
+    // ---------- 因素级修正明细（qlzg_case_adjustment）1-042-006-049 ----------
+    // 🔴 放在「参数与测算」段而不是「案例与可比」段，照的是 CASE_MATCH_*（1_042_006_030）
+    //    的先例：这两张表都是【跟着一次测算走】的案例侧数据，
+    //    而 1-042-005 段管的是案例库本身（qlzg_case / qlzg_case_source）的录入与去重
+    ErrorCode CASE_ADJUSTMENT_FROZEN = new ErrorCode(1_042_006_049,
+            "这一格因素明细已于 {} 随口径一起冻结，不可再改。"
+                    + "要改请重新发起一次测算：冻结的意义就是让已出报告的算式对得上纸面，"
+                    + "就地改一格会让归档的 input_snapshot 与真实计算用的数不一致");
+    ErrorCode CASE_ADJUSTMENT_FACTOR_UNKNOWN = new ErrorCode(1_042_006_050,
+            "因素键「{}」在品类 {} 的 param_schema 里不存在，或它没有声明 factor_group。"
+                    + "只有声明了 factor_group 的项才是可填的因素项 —— "
+                    + "没声明的话它不参与类别合计，填进去的系数不会被任何算式读到，"
+                    + "而界面上看不出区别");
+    ErrorCode CASE_ADJUSTMENT_COEFFICIENT_OUT_OF_RANGE = new ErrorCode(1_042_006_051,
+            "因素「{}」的系数 {} 超出品类声明的区间 [{}, {}]。"
+                    + "100 表示「与估价对象无差异」，区间是用来挡住把「102」写成「10200」这类量纲错误的 —— "
+                    + "单个因素的系数会进入类别合计，再变成 100 除以合计，"
+                    + "一个量纲错误会让整条修正链的连乘积跑到 R34 的 [0.6, 1.6] 之外");
+    // 🔴 这里刻意抛错而不是兜一个默认值：兜出来的系数看起来是个正常的数，
+    //    报告照出、无异常，而那是要归档 30 年的数字。
+    //    ⚠️ 这句话【只能】写在注释里：ErrorCode 的文案会原样显示给评估师，
+    //    而 QlzgUserFacingTextGuardTest 禁 🔴（ElNotification 的 title、Excel 批注、
+    //    导入明细三种渲染器都不认识它，也不会解释 HTML）
+    ErrorCode CASE_ADJUSTMENT_AGGREGATE_INVALID = new ErrorCode(1_042_006_052,
+            "类别「{}」的合计 {} 非法：{}。"
+                    + "合计的算式是「各项系数之和 − (项数 − 1) × 100」，"
+                    + "所以 53 项全填 100 时合计正好是 100（表示无差异）。"
+                    + "合计为 0 或负数意味着修正系数「100 ÷ 合计」无意义 —— "
+                    + "请回到因素明细页核对系数是不是填错了量纲（100 表示无差异，不是 1.00）");
+    // 🔴 这里刻意不回落到快照上的代表值（各案例系数的平均值）：回落之后几个案例会共用一个系数，
+    //    比准价格接近但不等，报告照出、全程 200 无异常，而纸上写的是「逐案修正」。
+    //    同上一条，这句话不进文案
+    ErrorCode CALCULATION_CASE_COEFFICIENT_MISSING = new ErrorCode(1_042_006_053,
+            "{}：逐案修正系数缺失 —— {}。"
+                    + "这一行的口径是「每个案例一套修正系数」，而本次算式取不到其中某一个，"
+                    + "请回到因素明细页把这些案例的系数录全再重算");
+    // 🔴 编号在 053 之后，而它属于上面那一组 CASE_ADJUSTMENT_*：
+    //    本文件按编号升序排，而错误码一旦发出去就是数据（日志、前端文案、api_error_log 里都是它），
+    //    重排等于一次迁移。所以新码一律追加在段末，不要为了「同族挨着」去改别人的号
+    ErrorCode CASE_ADJUSTMENT_GRID_FROZEN = new ErrorCode(1_042_006_054,
+            "这一格是新增的（案例编号 {} × 因素「{}」），而本网格已于 {} 随口径一起冻结。"
+                    + "冻结时缺的格子按「无差异」计入合计，事后补上一行会让实时合计移动，"
+                    + "而冻在快照里的系数与已经发出去的那份报告都不会跟着变。"
+                    + "要补请重新发起一次测算");
+
     // ========== 报告与模板 1-042-007-000 ==========
 
     ErrorCode TEMPLATE_NOT_EXISTS = new ErrorCode(1_042_007_000, "报告模板不存在");
@@ -1126,11 +1171,12 @@ public interface ErrorCodeConstants {
     /**
      * 🔴 定稿闸 B 的<b>第 0 道</b>：这一份成文产物<b>没有</b>闸 B 的测量记录
      *
-     * <p>判据是三列里任一为 {@code NULL}：{@code placeholder_remaining} /
-     * {@code placeholder_scan_hits} / {@code value_missing_count}。
+     * <p>判据是五列里任一为 {@code NULL}：{@code placeholder_remaining} /
+     * {@code placeholder_scan_hits} / {@code value_missing_count} /
+     * {@code empty_placeholder_count} / {@code mark_missing_count}。
      * {@code NULL} 表示「没有这一份产物的测量记录」，{@code 0} 表示「测过了、一个都没有」——
      * 两者<b>不是一回事</b>，而它们曾经在库里长得一模一样：
-     * 后两列由脚本 21 / 23 后加，加列时都是 {@code NOT NULL DEFAULT 0}，
+     * 中间两列由脚本 21 / 23 后加，加列时都是 {@code NOT NULL DEFAULT 0}，
      * 于是那一刻库里已有的行全部拿到一个<b>看起来像测量结果</b>的 0，
      * 而它们的 docx 从来没被 scanner 扫过、也从来没被渲染模型数过缺值。
      *
@@ -1140,9 +1186,16 @@ public interface ErrorCodeConstants {
      * 报告就此定稿、归档，全程 200 无异常。脚本 23 第 2.2 节自己把这一批存量交给了 I6，
      * 本错误码与脚本 31 就是那次处置。
      *
+     * <p>🔴 脚本 43 加的最后两列（R55 的两个判据）<b>生下来就是可空</b>，
+     * 于是存量行是 {@code NULL} 而不是假 0 —— 但后果<b>更重</b>，不是更轻：
+     * 装载器对它们同样走 {@code zeroIfNull}，而 R55 的 expr 是 {@code == 0}，
+     * 所以「没测过」与「纸上是干净的」在 env 里长得一模一样，
+     * R55 会对<b>全部</b>存量报告恒绿。把它们并进这一道 NULL 闸，
+     * 就是为了不让「恒绿的 BLOCK」这种形状出现在库里。
+     *
      * <p>⚠️ 出路只有<b>重新成文一次</b>，报错文本也就只说这一句：
      * {@code QlzgReportComposeServiceImpl} 无条件调
-     * {@code QlzgReportMapper#updateComposeCounts}，三列一次 UPDATE 写完，
+     * {@code QlzgReportMapper#updateComposeCounts}，五列一次 UPDATE 写完，
      * 所以重新成文之后 {@code NULL} 必然消失，不需要任何人工判断。
      *
      * <p>🔴 刻意<b>不</b>在这里替它补测（把已出稿的 docx 读回来重扫一遍）：
@@ -1154,10 +1207,11 @@ public interface ErrorCodeConstants {
      * 出稿期的闸是产品自己的闸，不该跟着机构的内控配置一起松掉。
      */
     ErrorCode REPORT_COMPOSE_COUNTS_UNMEASURED = new ErrorCode(1_042_007_043,
-            "报告({})的这一份成稿没有闸 B 的测量记录，不能定稿：库里那三个计数"
-                    + "（残留占位符、扫描命中、缺值格子）至少有一个是空的，"
+            "报告({})的这一份成稿没有闸 B 的测量记录，不能定稿：库里那五个计数"
+                    + "（残留占位符、扫描命中、缺值格子、纸上空占位符、纸上残留标记）"
+                    + "至少有一个是空的，"
                     + "空的意思是「这一份 Word 从来没被测过」，不是「测过了、一个都没有」。"
-                    + "请在报告作业台上重新成文一次——成文会把三个数一起写回去，"
+                    + "请在报告作业台上重新成文一次——成文会把五个数一起写回去，"
                     + "然后再定稿。这一道闸与机构的复核档位无关，降到 ADVISORY 或 OFF 也不会放过");
 
     /**

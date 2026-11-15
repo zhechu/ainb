@@ -202,6 +202,57 @@ public class QlzgCaseSaveReqVO {
     @Size(max = 32, message = "建筑结构不能超过 32 个字符")
     private String structure;
 
+    // ============ 以下 8 个是报告「可比实例主要情况表」的行，🔴 不是修正因子 ============
+    // 与上面 5 个「（修正因子）」的区别不是措辞：修正因子进 qlzg_case_adjustment 参与
+    // C_k 的聚合，这 8 个只被 QlzgReportTableAssembler 读去填 case_main_table 的格子。
+    // 🔴 全部可空，刻意不加 @NotBlank：真实案例库里这几项经常查不到（尤其拍卖成交的），
+    //    强制必填的结果是评估师编一个「常规融资」填进去 —— 留空得到【缺值】会被 R55（BLOCK）
+    //    拦下定稿，编出来的值会一路印进交付给客户的报告。后者更坏。
+
+    @Schema(description = "户型。报告「可比实例主要情况表」的一行", example = "3室2厅1厨2卫")
+    @Size(max = 64, message = "户型不能超过 64 个字符")
+    private String houseLayout;
+
+    @Schema(description = "建筑类型。🔴 与上面的 purpose（用途）<b>不是一回事</b>："
+            + "用途是不动产登记口径（住宅 / 商业 / 办公），建筑类型是实物口径"
+            + "（住宅 / 别墅 / 公寓 / 商住楼）。两格都印在报告里，参照件也是两格",
+            example = "住宅")
+    @Size(max = 32, message = "建筑类型不能超过 32 个字符")
+    private String buildingType;
+
+    @Schema(description = "权属情况。🔴 与上面的 rightType（权利性质）<b>不是一回事</b>："
+            + "权利性质是召回第 3 层的硬过滤字段（出让 / 划拨 / 集体），"
+            + "本项是一段给人读的描述（是否完全产权、有无共有人、权属是否清晰）",
+            example = "完全产权，权属明确")
+    @Size(max = 255, message = "权属情况不能超过 255 个字符")
+    private String ownershipCondition;
+
+    @Schema(description = "交易方式", example = "中介处协商买卖")
+    @Size(max = 64, message = "交易方式不能超过 64 个字符")
+    private String transactionMode;
+
+    @Schema(description = "付款方式。🔴 它与 realPriceRestored 是<b>配套</b>的："
+            + "非正常付款（分期、卖方贴息、以物抵债）才需要还原成一次性付款口径",
+            example = "贷款")
+    @Size(max = 64, message = "付款方式不能超过 64 个字符")
+    private String paymentMode;
+
+    @Schema(description = "融资条件", example = "常规融资")
+    @Size(max = 64, message = "融资条件不能超过 64 个字符")
+    private String financingCondition;
+
+    @Schema(description = "交易税费负担。🔴 这一项是「成交价可不可直接比」的判据之一："
+            + "买方包税的成交价里含着卖方本该缴的税，与各自承担的那一条不在同一口径上",
+            example = "各自承担")
+    @Size(max = 64, message = "交易税费负担不能超过 64 个字符")
+    private String taxBurden;
+
+    @Schema(description = "交易目的。🔴 急买急卖不是正常交易，而交易情况修正"
+            + "（factor_transaction_situation）判的正是这一件事",
+            example = "无急买急卖情况")
+    @Size(max = 255, message = "交易目的不能超过 255 个字符")
+    private String transactionPurpose;
+
     @Schema(description = "原始来源直链。🔴 可空与「证据文件必填」不矛盾：URL 证明的是"
             + "「这条案例公开可核验」，证据文件证明的是「录入人当时看到的是什么」。"
             + "强制填 URL 的后果是评估师粘一个首页链接进来——那比留空更坏，"

@@ -272,6 +272,36 @@ class QlzgSubjectAttrsProcessorTest {
     }
 
     @Test
+    @DisplayName("因素项：填了值就报错——它的取值属于因素明细，存进 attrs 会进归档指纹却不被聚合器读到")
+    void aFactorItemWithValueIsRejected() {
+        QlzgParamSchemaItem factor = factor("factor_orientation", "朝向");
+        QlzgParamSchemaItem plain = string("location", "坐落", false);
+
+        ServiceException thrown = assertThrows(ServiceException.class,
+                () -> processor.normalize(Map.of("factor_orientation", "西南"), List.of(factor, plain)));
+
+        assertEquals(SUBJECT_ATTR_INVALID.getCode(), thrown.getCode());
+        // 🔴 报错必须点名那一个键：一次提交里可能有几十个因素项，
+        //    只说「这一项不能填」的话评估师不知道是哪一项
+        assertTrue(thrown.getMessage().contains("factor_orientation"), thrown.getMessage());
+    }
+
+    @Test
+    @DisplayName("因素项：没填则跳过，与「多余的键」那条同一个不对称（表单库会带上 null）")
+    void anAbsentFactorItemIsSkippedLikeAnyOtherOptionalKey() {
+        QlzgParamSchemaItem factor = factor("factor_orientation", "朝向");
+        QlzgParamSchemaItem plain = string("location", "坐落", false);
+
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("factor_orientation", null);
+        input.put("location", "XX路1号");
+
+        Map<String, Object> normalized = processor.normalize(input, List.of(factor, plain));
+
+        assertEquals(Map.of("location", "XX路1号"), normalized);
+    }
+
+    @Test
     @DisplayName("输出顺序跟着 schema 走，而不是入参的 Map 顺序")
     void outputOrderFollowsSchemaNotInput() {
         QlzgParamSchemaItem first = string("location", "坐落", false);
@@ -442,6 +472,22 @@ class QlzgSubjectAttrsProcessorTest {
 
     private static QlzgParamSchemaItem geo(String key, String label) {
         return base(key, label, "GEO");
+    }
+
+    /**
+     * 一个因素项：{@code scope} 仍是 {@code SUBJECT_ATTR}，判据只在 {@code factorGroup} 上
+     *
+     * <p>🔴 分组码用 {@code QlzgFactorGroupEnum} 的<b>真码</b>（{@code LOCATION_POSITION}），
+     * 不用中文标签 —— {@code of()} 匹配的是码，写标签会得到一个
+     * 「{@code factorItem()} 为真而 {@code factorGroupEnum()} 为 null」的半合法夹具，
+     * 而那种形状在生产上被 {@code parseParamSchema} 拦着（{@code CATEGORY_SCHEMA_INVALID}）。
+     */
+    private static QlzgParamSchemaItem factor(String key, String label) {
+        QlzgParamSchemaItem item = decimal(key, label, 4, null, null, null);
+        item.setFactorGroup("LOCATION_POSITION");
+        item.setFactorSort(1);
+        item.setChainParamKey("adj_location");
+        return item;
     }
 
 }

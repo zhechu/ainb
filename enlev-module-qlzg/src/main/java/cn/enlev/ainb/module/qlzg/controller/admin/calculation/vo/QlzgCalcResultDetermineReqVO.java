@@ -92,7 +92,17 @@ public class QlzgCalcResultDetermineReqVO {
             example = "1200000.00")
     private BigDecimal finalValue;
 
-    @Schema(description = "价值类型：市场价值 / 抵押价值 / 清算价值 …", example = "市场价值")
+    /**
+     * 🔴 存的是<b>码</b>不是中文，与 {@code qlzg_project.value_type} 同一套
+     * （六个码的唯一事实源是前端 {@code constants.ts} 的 {@code VALUE_TYPE_OPTIONS}）。
+     * 结果确定页那个下拉框默认取项目上登记的那一个、<b>可以改</b>，
+     * 所以本列与项目行<b>可以不一致</b> —— 装配器的「市场价值(万元)」守卫因此先读这里。
+     * 🔴 这一处 {@code example} 原先写的是中文「市场价值」，而这串码在本仓有<b>三份</b>拷贝
+     * （前端词表 / 项目行的 {@code example} / 这里），它说反了口径，
+     * 照着它写出来的守卫会让每一份真报告的两个金额格恒印 {@code 【缺值】}。
+     */
+    @Schema(description = "价值类型（码）：MARKET_VALUE / INVESTMENT_VALUE / VALUE_IN_USE / "
+            + "LIQUIDATION_VALUE / RESIDUAL_VALUE / MARKET_RENT", example = "MARKET_VALUE")
     @Size(max = 32, message = "价值类型最长 32 个字符")
     private String valueType;
 

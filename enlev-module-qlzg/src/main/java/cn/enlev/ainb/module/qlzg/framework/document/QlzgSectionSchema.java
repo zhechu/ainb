@@ -42,16 +42,23 @@ public record QlzgSectionSchema(String schemaVersion, String clauseStandard, Lis
      * @param code        章节码（{@code S07} / {@code S07-1}），全局唯一，
      *                    与 {@code qlzg_report_section.section_code} 同一个码空间
      * @param title       章节标题
-     * @param level       层级，主干为 1、{@code children} 为 2
-     * @param sort        同级顺序。🔴 种子里主干用 10 的倍数、子节用
-     *                    {@code 父sort + 1..n}，于是<b>扁平按 sort 升序就是文档顺序</b>
-     * @param required    是否必需（R25「章节完整性」读它）
+     * @param level       层级，主干为 1、{@code children} 为 2，2.0 起有第三层（S07-1-1…S07-1-7）
+     * @param sort        同级顺序。🔴 种子里主干用 100 的倍数、子节落在
+     *                    「父节 sort」与「父节的下一个兄弟 sort」之间，于是
+     *                    <b>扁平按 sort 升序就是文档顺序</b>（{@link #sortViolations()} 校这件事）
+     * @param required    是否必需。🔴 唯一的功能消费者是
+     *                    {@code QlzgSectionFactExtractor#treeDiff} 的 R01
+     *                    {@code missingRequiredCount}；闸 B 的必填位来自
+     *                    {@code param_schema.required}，<b>不是这里</b>
      * @param clauseRef   准则条款号，整串存（G-04 校验有效性）
      * @param fieldKeys   本节声明的 {@code field_key}，<b>可空清单</b>（S03 就没有）
      * @param boundRules  本节绑定的规则码（R20 挂在 S07A/S07B 上）
      * @param methodCode  仅方法子节有（{@code MARKET_COMPARISON} 这类）
-     * @param children    子节，<b>只有一层</b>（脚本 06 的自检只查
-     *                    {@code $.nodes[*]} 与 {@code $.nodes[*].children[*]} 两层）
+     * @param children    子节，<b>任意深度</b>（{@code parseNode} 是递归的）。
+     *                    ⚠️ 脚本 06 的自检只查
+     *                    {@code $.nodes[*]} 与 {@code $.nodes[*].children[*]} 两层，
+     *                    所以第三层的形状<b>没有任何 SQL 侧的断言在看</b> ——
+     *                    靠 {@code QlzgSectionSchemaTest} 补
      */
     public record Node(String code, String title, int level, int sort, boolean required,
                        String clauseRef, List<String> fieldKeys, List<String> boundRules,
@@ -105,7 +112,7 @@ public record QlzgSectionSchema(String schemaVersion, String clauseStandard, Lis
     }
 
     /**
-     * 🔴 sort 交叉检查：子节的 sort 必须落在「父节 sort」与「父节的下一个同级 sort」之间
+     * 🔴 sort 交叉检查：<b>每一层</b>的子节 sort 都必须落在「父节 sort」与「父节的下一个兄弟 sort」之间
      *
      * <p>🔴🔴 这一条不是洁癖。<b>扁平按 sort 升序就是文档顺序</b>这个前提，
      * 全靠种子里「主干用 10 的倍数、子节用 71…75」这套交错编号撑着。
@@ -120,37 +127,64 @@ public record QlzgSectionSchema(String schemaVersion, String clauseStandard, Lis
      * <p>🔴 所以本方法在<b>两个</b>时刻都要跑：模板发布时（改品类的人当场看到）
      * 与报告创建时（防止「品类改坏了、但模板是改之前发布的」这种时间差）。
      *
+     * <h3>🔴 递归到<b>任意深度</b>，不是只校前两层</h3>
+     * 2.0 的树加了第三层（S07-1 的七个测算子节 S07-1-1…S07-1-7）。
+     * 原先这里写的是「外层 {@code nodes} + 内层 {@code parent.children()}」的两层循环，
+     * 于是<b>第三层的 sort 写错了任何地方都不报</b> ——
+     * 而第三层恰好是最容易写错的一层：它要塞进 710 与 720 之间那 9 个整数里。
+     *
+     * <p>🔴 递归时上界的传递有一处<b>不能想当然</b>：<b>最后一个</b>子节没有「下一个兄弟」，
+     * 它的子树上界必须<b>继承本层的上界</b>。S08-1（sort=810）是 S08 的独子，
+     * 它自己的子节上界不是「无穷大」，而是 S08 的下一个兄弟 S09（sort=900）——
+     * 写成无穷大的话，一个 {@code sort = 950} 的孙节点会被判合法，
+     * 而它在扁平序里排到了 S09「评估假设」<b>之后</b>。
+     *
      * @return 违规描述清单，<b>空 = 合法</b>
      */
     public List<String> sortViolations() {
         List<String> violations = new ArrayList<>();
-        for (int i = 0; i < nodes.size(); i++) {
-            Node parent = nodes.get(i);
-            if (i > 0 && parent.sort() <= nodes.get(i - 1).sort()) {
-                violations.add("主干节 " + parent.code() + " 的 sort(" + parent.sort()
-                        + ") 没有大于上一个主干节 " + nodes.get(i - 1).code()
-                        + " 的 sort(" + nodes.get(i - 1).sort() + ")");
+        checkSiblings(nodes, "主干节", null, null, violations);
+        return violations;
+    }
+
+    /**
+     * 一层兄弟节点的 sort 检查，并对每个有子节的节点递归下去
+     *
+     * @param siblings  同一层的节点，<b>按声明顺序</b>
+     * @param levelLabel 报错里怎么称呼这一层，只为可读
+     * @param lower     下界：这一层的第一个节点要大于它（= 父节）；顶层传 {@code null}
+     * @param upper     上界：这一层的<b>每一个</b>节点都要小于它（= 父节的下一个兄弟）；
+     *                  {@code null} = 无穷大（最后一个主干节）
+     */
+    private static void checkSiblings(List<Node> siblings, String levelLabel,
+                                      Bound lower, Bound upper, List<String> violations) {
+        Bound previous = lower;
+        for (int i = 0; i < siblings.size(); i++) {
+            Node node = siblings.get(i);
+            if (previous != null && node.sort() <= previous.sort()) {
+                violations.add(levelLabel + " " + node.code() + " 的 sort(" + node.sort()
+                        + ") 没有大于它前一个节点 " + previous.code()
+                        + " 的 sort(" + previous.sort() + ")");
             }
-            if (!parent.hasChildren()) {
+            if (upper != null && node.sort() >= upper.sort()) {
+                violations.add(levelLabel + " " + node.code() + " 的 sort(" + node.sort()
+                        + ") 越过或等于了 " + upper.code() + " 的 sort(" + upper.sort()
+                        + ")，文档顺序会错位");
+            }
+            previous = new Bound(node.code(), node.sort());
+            if (!node.hasChildren()) {
                 continue;
             }
-            // 🔴 上界是「下一个主干节的 sort」；最后一个主干节没有下一个，上界无穷大
-            Integer upperBound = (i + 1 < nodes.size()) ? nodes.get(i + 1).sort() : null;
-            int previous = parent.sort();
-            for (Node child : parent.children()) {
-                if (child.sort() <= previous) {
-                    violations.add("子节 " + child.code() + " 的 sort(" + child.sort()
-                            + ") 没有大于它前一个节点的 sort(" + previous + ")");
-                }
-                if (upperBound != null && child.sort() >= upperBound) {
-                    violations.add("子节 " + child.code() + " 的 sort(" + child.sort()
-                            + ") 越过或等于了下一个主干节 " + nodes.get(i + 1).code()
-                            + " 的 sort(" + upperBound + ")，文档顺序会错位");
-                }
-                previous = child.sort();
-            }
+            // 🔴 最后一个子节没有下一个兄弟，它的子树上界【继承】本层的上界，
+            //    不是无穷大 —— 见 sortViolations() 注释里 S08-1 那个例子
+            Node next = (i + 1 < siblings.size()) ? siblings.get(i + 1) : null;
+            Bound childUpper = next != null ? new Bound(next.code(), next.sort()) : upper;
+            checkSiblings(node.children(), "子节", previous, childUpper, violations);
         }
-        return violations;
+    }
+
+    /** 一个 sort 边界，带上码只为报错能说出「越过了谁」 */
+    private record Bound(String code, int sort) {
     }
 
     /**
@@ -255,10 +289,12 @@ public record QlzgSectionSchema(String schemaVersion, String clauseStandard, Lis
         }
         List<Node> children = new ArrayList<>();
         if (map.get("children") instanceof List<?> childList) {
-            // 🔴 只往下走一层：第三层在种子里不存在，脚本 06 的自检也不查。
-            //    真出现第三层时，本方法会把它当成「子节的 children」解析出来，
-            //    而 qlzg_report_section 的 parent_id 只支持任意深度 —— 所以这里
-            //    刻意【不】拦，但 sortViolations() 只校验前两层。
+            // 🔴 这里是【递归】的（parseNode(rawChild, expectedLevel + 1)），
+            //    所以任意深度的树都解析得出，而脚本 06 的自检只数节点个数、不看深度。
+            //    第三层（S07-1-1…S07-1-7）在 2.0 的树里就存在。
+            //    ⚠️ 曾有一条注释写「sortViolations() 只校验前两层」，那是当时的真话，
+            //    也是本类第二个非递归点 —— 已一并递归化。改这一层的解析时
+            //    记得去看 sortViolations() 是否还跟得上。
             for (Object rawChild : childList) {
                 children.add(parseNode(rawChild, expectedLevel + 1));
             }

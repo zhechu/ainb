@@ -55,27 +55,45 @@ import static org.junit.jupiter.api.Assertions.fail;
  *
  * <h3>⚠️ 本类读的是 {@link QlzgSeedRuleScript#effective()}，不是脚本 07</h3>
  * 脚本 21 翻过 10 条 enabled、脚本 22 收窄过 R27 的 expr、脚本 27 翻回 R31 并改了它的三段文案、
- * 脚本 33 给 R06 的容差加上了单价的舍入余量。
- * 只读脚本 07 的守卫会对这四件事全部放行，而它绿得很像样 ——
- * 最后那一件放行掉的是一条<b>恒红的 BLOCK</b>（{@code QlzgSeedRulePinTest} 读的就是原文，
- * 所以它钉不了这件事，两边分工见那个类的注释）。
+ * 脚本 33 给 R06 的容差加上了单价的舍入余量、脚本 43 新增了 R49–R55 七条。
+ * 只读脚本 07 的守卫会对这五件事全部放行，而它绿得很像样 ——
+ * 倒数第二件放行掉的是一条<b>恒红的 BLOCK</b>，最后一件放行掉的是<b>七条规则的全部判定面</b>
+ * （{@code QlzgSeedRulePinTest} 读的就是原文，
+ * 所以它钉不了这两件事，两边分工见那个类的注释）。
  *
  * @author 走进新时代
  */
 public class QlzgRuleEnablementGuardTest {
 
     /**
-     * 🔴 生效口径：<b>29 开 / 19 关</b>。改这里之前先读 {@link QlzgSeedRuleScript} 的类注释
+     * 🔴 生效口径：<b>36 开 / 19 关，共 55 条</b>。改这里之前先读 {@link QlzgSeedRuleScript} 的类注释
      *
      * <p>这两批「关」的理由不同、解封条件也不同，所以钉的是<b>具体哪 19 条</b>而不只是数量 ——
      * 数量对但关错了同样致命：把 R37（企业价值收益法，I17）打开、把 R01（章节齐备）关掉，
-     * 数量还是 29/19，而「报告缺章节」从那一刻起不再被拦，且没有任何一处会报错。
+     * 数量还是 36/19，而「报告缺章节」从那一刻起不再被拦，且没有任何一处会报错。
      *
      * <p>📌 28 → 29 是脚本 27（I6-a）翻回 R31 的结果：那一条由脚本 21 停用，
      * 理由是 {@code qlzg_provenance} 的写入方还没到、表恒空会让它恒绿。
-     * 解封的三件事（供事实、供写入方、对文案）写在脚本 27 第 1 节
+     * 解封的三件事（供事实、供写入方、对文案）写在脚本 27 第 1 节。
+     *
+     * <p>📌 29 → 36 与 48 → 55 是<b>脚本 43</b>（I5，R49–R55 七条）的结果：
+     * 七条全部 {@code enabled = 1}，所以「开」加 7 而「关」一条不动。
+     * 🔴 那七条能进本类的取样面，靠的是 {@link QlzgSeedRuleScript} 会解析
+     * 脚本 07 <b>之后</b>的 {@code INSERT INTO qlzg_review_rule}；在那之前它只叠 UPDATE，
+     * 于是脚本 43 灌的七条对本类<b>完全隐形</b> —— 而隐形不等于报错：
+     * 本类会照着 48 条把每一条断言跑绿，包括「启用的规则只引用可用事实」那一条，
+     * 而它恰恰是这七条最该被核的地方（九个新事实键里有一个是 §10.3 之外新加的）。
+     * 所以 {@link #EXPECTED_TOTAL} 与 {@link #EXPECTED_ENABLED} 两个数<b>必须一起动</b>：
+     * 只动前者，那七条仍然隐形，而本类会绿着报告「一共 48 条」。
+     *
+     * <p>🔴 交接文档 §10.7 / §8.3 写的是「34 开 / 19 关 / 共 53 条」，那是<b>笔误</b>：
+     * 七条全开 ⟹ 29 + 7 = 36、48 + 7 = 55。以本类与库里实测为准（脚本 43 自检 1
+     * 报的就是 36 / 19 / 55，已在沙箱跑过两遍，第二遍「本次插入 = 0」）。
      */
-    private static final int EXPECTED_ENABLED = 29;
+    private static final int EXPECTED_ENABLED = 36;
+
+    /** 生效集的行数。🔴 与 {@link #EXPECTED_ENABLED} 一起动，理由见上面那段 */
+    private static final int EXPECTED_TOTAL = 55;
 
     /** 脚本 07 处置 5 关掉的 10 条：它们的迭代在 MVP 之外，事实源那张表<b>还没建</b> */
     private static final List<String> OFF_ITERATION_NOT_BUILT = List.of(
@@ -135,7 +153,7 @@ public class QlzgRuleEnablementGuardTest {
         //    这一条遍历「不可用的事实」。差集非空的情形是具体的 ——
         //    某个事实只被【模板列】引用、没有被任何 expr 引用，
         //    而取样面写漏了模板列的话，上面那条看不见它，这一条也看不见它。
-        //    所以这一条要独立走一遍全部 48 行，把「哪个事实被谁引用」摊开来核。
+        //    所以这一条要独立走一遍全部 55 行，把「哪个事实被谁引用」摊开来核。
         Map<String, List<String>> enabledReferrers = new LinkedHashMap<>();
         for (QlzgSeedRuleScript.Rule rule : QlzgSeedRuleScript.effective()) {
             if (!rule.isEnabled()) {
@@ -166,7 +184,7 @@ public class QlzgRuleEnablementGuardTest {
             }
         }
         assertTrue(orphan.isEmpty(),
-                "词表把这些事实标成 available=false，而 48 条规则（含停用的）一条都没引用它们："
+                "词表把这些事实标成 available=false，而 55 条规则（含停用的）一条都没引用它们："
                         + orphan + "。🔴 要么是从 V5 §11.9 抄清单时抄多了一个名字，"
                         + "要么是某条规则的 expr 被改过、把它甩掉了 —— 后者更值得查："
                         + "改 expr 会让 rule_set_version 这个内容指纹变化，"
@@ -177,7 +195,7 @@ public class QlzgRuleEnablementGuardTest {
     // ==================== ② 反向：引用到的每一个名字都必须在词表里 ====================
 
     @Test
-    @DisplayName("48 条 expr 与两个模板列里出现的每一个事实名，都在 QlzgRuleFactKeys 里")
+    @DisplayName("55 条 expr 与两个模板列里出现的每一个事实名，都在 QlzgRuleFactKeys 里")
     void everyReferencedFactIsInTheVocabulary() {
         Set<String> declared = QlzgRuleFactKeys.keys();
         Map<String, String> unknown = new LinkedHashMap<>();
@@ -296,13 +314,23 @@ public class QlzgRuleEnablementGuardTest {
     @Test
     @DisplayName("expr_params 里的每一个键都被引用过——机构调了一个没人读的阈值比没有阈值更坏")
     void everyDeclaredParamIsReferenced() {
-        // 🔴 「被引用」有【两种】形状，只认第一种会把两条合法配置报成违例：
+        // 🔴 「被引用」有【两种】形状，只认第一种会把三条合法配置报成违例：
         //    ① expr / 模板里写 p.<key>（R06 的 p.tolerance 那种）；
         //    ② 由 Java 按需算：R08 的词表藏在 calc.determinationReasonBanOnly 这个布尔背后，
-        //       expr 里【一次都不出现】p.banPhrases —— 而 QlzgRuleFacts#envFor 读的正是它。
+        //       R22 的藏在 sections.S02.containsCompoundPurpose 背后，R54 的三个词表藏在
+        //       report.mutuallyExclusive* 背后 —— expr 里【一次都不出现】p.banPhrases /
+        //       p.compoundPhrases / p.groups，而 QlzgRuleFacts#envFor 读的正是它们。
         //    纪律 1 要的是「机构改了它、判定跟着变」，②满足这一条，所以白名单是
         //    QlzgRuleFacts.JAVA_READ_PARAMS（public，且下面那条断言钉住它的身份与规模）。
-        assertEquals(Set.of("banPhrases", "compoundPhrases"), QlzgRuleFacts.JAVA_READ_PARAMS,
+        // 🔴 R53 的 scaleYuanWan 是【第三种】形状，刻意【不在】这个白名单里：
+        //    Java 也直读它（envFor 里那句 QlzgRuleExprParams.integer），但它的值同时被
+        //    R53 的 message_template 以 ${p.scaleYuanWan} 印出来（脚本 07 纪律 3 的要求：
+        //    命中说明里实际值与阈值两个都要看得见），所以它走①就能过本条断言。
+        //    把它加进白名单等于宣布「一个参数可以在 expr 与两个模板列里【一处都不出现】」——
+        //    而那句话正是本条断言要拦的违例。加进去之后下面那个循环会少查一个键，
+        //    而少查的那个键恰好是【唯一】一个「机构改了它、界面上什么都看不出来」的形状。
+        assertEquals(Set.of("banPhrases", "compoundPhrases", "groups"),
+                QlzgRuleFacts.JAVA_READ_PARAMS,
                 "Java 直读的 expr_params 键变了。🔴 加名字之前先读 QlzgRuleFacts 里那个集合的注释："
                         + "它是本条断言的白名单，扩它等于宣布「这个参数没人读也没关系」，"
                         + "而真正的违例长得就是那样：机构在配置页把阈值改了、保存成功、"
@@ -338,7 +366,7 @@ public class QlzgRuleEnablementGuardTest {
     // ==================== ④ 生效口径 ====================
 
     @Test
-    @DisplayName("生效的 enabled 分布是 29 开 / 19 关，且停用的正好是那两批")
+    @DisplayName("生效的 enabled 分布是 36 开 / 19 关（共 55 条），且停用的正好是那两批")
     void effectiveEnablementMatchesTheTwoBatches() {
         List<String> on = new ArrayList<>();
         List<String> off = new ArrayList<>();
@@ -347,6 +375,14 @@ public class QlzgRuleEnablementGuardTest {
                     rule.ruleCode() + " 的 enabled 既不是 0 也不是 1：" + rule.enabled());
             (rule.enabled() == 1 ? on : off).add(rule.ruleCode());
         }
+        // 🔴 先钉<b>分母</b>再钉分子：分母错了（例如 QlzgSeedRuleScript 没解析出脚本 43 那七条）
+        //    时，只报「启用的不是 36 条」会把人引去查 enabled，而真实原因是生效集少了七行
+        assertEquals(EXPECTED_TOTAL, on.size() + off.size(),
+                "生效集不是 " + EXPECTED_TOTAL + " 条，实际 " + (on.size() + off.size())
+                        + " 条（开 " + on.size() + " / 关 " + off.size() + "）。"
+                        + "🔴 先去确认 QlzgSeedRuleScript 有没有把脚本 07 <b>之后</b>新增规则行的"
+                        + "那些 INSERT 叠进来（它按文件名顺序解析 INSERT 与 UPDATE 两类锚点）—— "
+                        + "少叠一句的表现正是这里少几条，而它不会报错");
         assertEquals(EXPECTED_ENABLED, on.size(),
                 "启用的规则不是 " + EXPECTED_ENABLED + " 条，实际：" + on);
 
@@ -418,7 +454,7 @@ public class QlzgRuleEnablementGuardTest {
         for (String path : QlzgRuleExprPaths.pathsOf(rule.expr())) {
             // 🔴 expr 里的 p.* 不是事实，是这条规则自己的可调阈值（§11.9.1 纪律 1）：
             //    它不在词表里、也【不该】在 —— 词表钉的是「一份报告算得出哪些事实」，
-            //    而 p.* 的值来自规则行自己那一列，48 条各有各的。
+            //    而 p.* 的值来自规则行自己那一列，55 条各有各的。
             //    不过滤的话，②那一条会把 R06 的 p.tolerance 报成「词表里没有的事实名」，
             //    而报错写的后果是「每一份报告都复核失败」—— 一句关于一个【正确】写法的假警报。
             //    p.* 归下面 paramNames / ③那两条管。

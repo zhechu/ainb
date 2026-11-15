@@ -36,12 +36,18 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       只有把它与上一版并排看才发现段落换了页。</li>
  * </ul>
  *
- * <h3>🔴 扫描域是<b>成文路径</b>那九个文件，不是整个模块</h3>
+ * <h3>🔴 扫描域是<b>成文路径</b>那十个文件，不是整个模块</h3>
  * 刻意<b>不含</b> {@code QlzgReportServiceImpl}：它的 {@code createReport}
  * <b>就是要</b>读一次 {@code template.getCurrentVersionId()} ——
  * 那是「把当前版本<b>钉</b>到报告行上」的动作，是本条禁令的<b>正面</b>而不是违反。
  * 把它扫进来，守卫会红在唯一正确的那一处上，
  * 而红得没道理的守卫会被下一个人连同规则一起删掉。
+ *
+ * <p>🔴 但<b>含</b> {@code QlzgReportTableAssembler}：它是这条路径上<b>唯一读库</b>的文件
+ * （标的 / 委托人 / 报告字段 / 因素明细 / 案例 / 案例来源 / 执业档案 / 用户），
+ * 三条禁令在它上面比在任何一处都更要紧 —— 一个「顺手在这里调一次 AI 把空格子补上」
+ * 的改动，正好会落在 M0 的判据查不到的地方，而 12 张表里 8 张是标签驱动的，
+ * 少一张表既不报错也不留痕迹。
  *
  * <h3>🔴 只扫{@code import} 行与<b>代码</b>行，注释整行跳过</h3>
  * {@code QlzgReportComposeService} 的类注释里正写着
@@ -66,10 +72,24 @@ class QlzgComposePathDisciplineGuardTest {
                     + "QlzgReportValueFormatter.java",
             "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/service/report/"
                     + "QlzgReportTableBuilder.java",
+            "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/service/report/"
+                    + "QlzgReportTableAssembler.java",
             "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/framework/document/"
                     + "QlzgDocxRenderer.java",
             "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/framework/document/"
                     + "QlzgReportTableColumns.java",
+            // 🔴 脚本 43 的 R55 把这个文件放到了成文路径上（compose 末尾扫一遍渲染产物、
+            //    把两个计数写回 qlzg_report）。它【必须】进这份清单：本守卫的自检
+            //    （scanDomainStillCoversTheComposePath）说的就是「少一个 = 那个文件从此无人看守，
+            //    而三条禁令在它上面自动全绿」。而它恰好是三条禁令里最容易踩第二条的一个 ——
+            //    它要按【机构可写】的标记文本（【缺值】/【未映射】）去匹配纸上内容，
+            //    「按数据匹配」与「按数据求值」只差一步，而那一步就是从正则换成表达式引擎。
+            //    🔴 也正是为了这一步，它【刻意】把标记当参数收（List<String> marks）而不是
+            //    自己去 import service.report.QlzgReportRenderModel 读那两个常量：
+            //    那会是 framework/document → service 的【第一个】反向依赖，
+            //    而一个反向依赖会让「成文路径」这个扫描域从此说不清边界在哪
+            "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/framework/document/"
+                    + "QlzgRenderResidueScanner.java",
             "enlev-module-qlzg/src/main/java/cn/enlev/ainb/module/qlzg/framework/document/"
                     + "QlzgTemplateModelKeys.java");
 
@@ -163,6 +183,8 @@ class QlzgComposePathDisciplineGuardTest {
         List<String> names = files.stream().map(Scanned::fileName).toList();
         assertTrue(names.contains("QlzgReportComposeServiceImpl.java"),
                 "扫描域里最关键的那一个宿主不在");
+        assertTrue(names.contains("QlzgReportTableAssembler.java"),
+                "扫描域里唯一读库的那个文件不在 —— 它一挪走，三条禁令就在真正的取值层上假绿");
         assertTrue(files.stream().anyMatch(f -> f.code().contains("getTemplateVersionId()")),
                 "QlzgReportComposeServiceImpl 应当正在用 report.getTemplateVersionId() —— "
                         + "读不到它说明扫描域认错了文件，那三条禁令是假绿。"

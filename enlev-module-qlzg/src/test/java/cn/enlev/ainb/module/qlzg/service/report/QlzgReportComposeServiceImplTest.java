@@ -28,12 +28,15 @@ import cn.enlev.ainb.module.qlzg.service.calculation.QlzgCalcResultService;
 import cn.enlev.ainb.module.qlzg.service.calculation.QlzgCalculationService;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgCategoryService;
 import cn.enlev.ainb.module.qlzg.service.material.QlzgClientTypeResolver;
+import cn.enlev.ainb.module.qlzg.service.param.QlzgParamSnapshotService;
 import cn.enlev.ainb.module.qlzg.service.project.QlzgProjectService;
 import cn.enlev.ainb.module.qlzg.service.report.QlzgReportComposeResult.Composed;
 import cn.enlev.ainb.module.qlzg.service.report.QlzgReportComposeResult.WordFile;
 import cn.enlev.ainb.module.qlzg.service.template.QlzgTemplateDesignService;
 import cn.enlev.ainb.module.system.api.tenant.TenantApi;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,6 +47,7 @@ import org.mockito.Mock;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.List;
+import java.util.Map;
 
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.REPORT_COMPOSE_NOT_ALLOWED;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.REPORT_WORD_FILE_MISSING;
@@ -194,6 +198,17 @@ class QlzgReportComposeServiceImplTest extends BaseMockitoUnitTest {
     @Mock
     private ObjectProvider<QlzgCalculationService> calculationServiceProvider;
 
+    /**
+     * 🔴 这两个<b>不是</b> {@code ObjectProvider}：参数快照与表格装配器都没有模块门控，
+     * 生产代码用的是普通 {@code @Resource}。字段名同样必须与生产代码逐字相同
+     * （{@code @InjectMocks} 按名字挑同类型候选），漏一个的后果是本文件那四个
+     * 「走完整条 compose」的用例全部 NPE 在 {@code tables(...)} 上
+     */
+    @Mock
+    private QlzgParamSnapshotService paramSnapshotService;
+    @Mock
+    private QlzgReportTableAssembler tableAssembler;
+
     @InjectMocks
     private QlzgReportComposeServiceImpl service;
 
@@ -211,6 +226,14 @@ class QlzgReportComposeServiceImplTest extends BaseMockitoUnitTest {
     void wireTheModuleGates() {
         lenient().when(calcResultServiceProvider.getIfAvailable()).thenReturn(calcResultService);
         lenient().when(calculationServiceProvider.getIfAvailable()).thenReturn(calculationService);
+        // 🔴 lenient 的理由：本文件 14 个用例里只有 4 个走完整条 compose，
+        //    其余的在门禁或上传那一步就返回了，压根到不了 tables(...)。
+        //    而 assemble 返回 null 会让 composed 的两次取值（coverScalars / tables）抛 NPE
+        //    —— 那不是本文件要测的东西，装配器自己的 12 张表与封面标量归
+        //    QlzgReportTableAssemblerMappingTest（映射的键集）
+        //    与 QlzgReportTableAssemblerDegradationTest（降级时的行列形状）管
+        lenient().when(tableAssembler.assemble(any()))
+                .thenReturn(new QlzgReportTableAssembler.Assembled(Map.of(), Map.of()));
     }
 
     // ==================== 成文：门禁（#28 断言①） ====================
@@ -285,6 +308,32 @@ class QlzgReportComposeServiceImplTest extends BaseMockitoUnitTest {
     }
 
     @Test
+    @DisplayName("R55 的两个计数扫得到【表格单元格】里的残留，且五个参数各归各位")
+    void composeCountsPaperResidueInTableCells() {
+        // 🔴 三处残留【全在单元格里】，正文那一段刻意是干净的 —— 于是这一条同时钉住两件事：
+        //    ① 扫描真的走进了表格。只扫段落的话两个计数都是 0，而 R55 的 expr 是 == 0：
+        //       「扫不到」与「纸上干净」在库里长得一模一样，那是一条【恒绿的 BLOCK】，
+        //       比没有这条规则更坏（QlzgRenderResidueScanner 的类注释第二段）。
+        //       而 14 张表里 8 张是标签驱动的，最容易出残留的正是单元格（风险 #37）。
+        //    ② 两个计数【不相等】（2 与 1），于是 updateComposeCounts 的后两个参数
+        //       被换了位置会在这里红 —— 隔壁那五个 anyInt() 分不出这件事。
+        // 🔴 前两格是「冒号后紧跟句读」的空占位符（参照件里真实存在的那一处形状），
+        //    它们的模型值【非空】，所以改模板、填值都不管用，只能改那句话本身；
+        //    第三格是一个【没有映射也没有同名字段行】的占位符，渲成「【未映射】built_year」。
+        //    两类分开摆，是为了让「两个计数被并成了一个」也在这里红
+        givenAComposableReport(templateWithCells("本报告经评估师签字后生效。",
+                "实际查勘地址为：。",
+                "查勘日期：，天气晴。",
+                "建成年份：{{built_year}}"));
+
+        compose();
+
+        // 五个数依次是：poi-tl 语法残留 0、字面量扫描 0、模型缺值键 1（built_year）、
+        // 纸上空占位符 2、纸上残留标记 1
+        verify(reportMapper).updateComposeCounts(REPORT_ID, 0, 0, 1, 2, 1);
+    }
+
+    @Test
     @DisplayName("上传之后恰好三条单列 UPDATE，最后一条把 compose_stale 清零")
     void composeWritesBackThreeSingleColumnsAfterTheUpload() {
         givenAComposableReport(templateWith("坐落：{{address}}。"),
@@ -300,10 +349,13 @@ class QlzgReportComposeServiceImplTest extends BaseMockitoUnitTest {
                 eq(DIRECTORY_PREFIX), eq(QlzgDocxIo.DOCX_CONTENT_TYPE),
                 eq(FileBizTypeEnum.QLZG_REPORT.getBizType()));
         order.verify(reportMapper).updateWordFileId(REPORT_ID, STORED_FILE_ID);
-        // 🔴 三个计数在同一条 UPDATE 里（脚本 23 把「缺值」那一维并进来了）：
-        //    它们是同一次成文对同一份产物的三种测量，拆开写会留下一个
-        //    「新一次的 0 与上一次的旧值混在一起被复核读到」的窗口
-        order.verify(reportMapper).updateComposeCounts(eq(REPORT_ID), anyInt(), anyInt(), anyInt());
+        // 🔴 五个计数在同一条 UPDATE 里（脚本 23 把「缺值」那一维并进来、
+        //    脚本 43 又把 R55 的两维并进来）：它们是同一次成文对同一份产物的五种测量，
+        //    拆开写会留下一个「新一次的 0 与上一次的旧值混在一起被复核读到」的窗口。
+        //    ⚠️ 五个 anyInt() 分不出【后两个被换了位置】，那由
+        //    composeCountsPaperResidueInTableCells 用具体值钉住
+        order.verify(reportMapper).updateComposeCounts(eq(REPORT_ID), anyInt(), anyInt(), anyInt(),
+                anyInt(), anyInt());
         // 🔴 这一条是 QlzgReportComposeStaleTest 钉不到的那一半（置 0）。
         //    少了它，评估师改一格值之后就【再也】定不了稿，
         //    而报错指着「重新成文」，他刚成过文
@@ -534,6 +586,33 @@ class QlzgReportComposeServiceImplTest extends BaseMockitoUnitTest {
         try (XWPFDocument doc = new XWPFDocument()) {
             for (String text : paragraphs) {
                 doc.createParagraph().createRun().setText(text);
+            }
+            return QlzgDocxIo.toBytes(doc);
+        } catch (Exception e) {
+            throw new IllegalStateException("建不出测试用的 docx", e);
+        }
+    }
+
+    /**
+     * 现建一份带<b>表格</b>的真 docx：一段正文 + 一列 N 行的表，每行一格
+     *
+     * <p>🔴 与 {@link #templateWith} 同样是<b>建字节</b>而不是伪造扫描结果，
+     * 理由相同（闸 B 数的是渲染产物）；而这里必须有一个表格，是因为
+     * R55 那两个计数的<b>全部</b>价值就在于「扫得到单元格里」。
+     *
+     * <p>⚠️ {@code createTable} 会给每一格先建一个<b>空段落</b>，
+     * 所以取 {@code getParagraphs().get(0)} 来写而不是 {@code cell.setText(...)}：
+     * 后者是<b>追加</b>一个段落，一格会变成两行，而空占位符的判据是
+     * 「冒号后紧跟句读」这种<b>同一段落内</b>的相邻关系 —— 分成两段就数不到了，
+     * 于是这条断言会假红，而假红的守卫会被下一个人直接删掉。
+     */
+    private static byte[] templateWithCells(String paragraph, String... cellTexts) {
+        try (XWPFDocument doc = new XWPFDocument()) {
+            doc.createParagraph().createRun().setText(paragraph);
+            XWPFTable table = doc.createTable(cellTexts.length, 1);
+            for (int i = 0; i < cellTexts.length; i++) {
+                XWPFTableCell cell = table.getRow(i).getCell(0);
+                cell.getParagraphs().get(0).createRun().setText(cellTexts[i]);
             }
             return QlzgDocxIo.toBytes(doc);
         } catch (Exception e) {

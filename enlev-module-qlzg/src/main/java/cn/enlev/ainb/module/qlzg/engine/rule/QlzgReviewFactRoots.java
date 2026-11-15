@@ -60,12 +60,30 @@ public final class QlzgReviewFactRoots {
     public static final String PROJECT_ROOT = "project";
 
     /**
-     * {@code subject.*} ← {@code qlzg_subject.attrs} 派生。5 条（R38/R39/R40/R41/R42）
+     * {@code subject.*} ← {@code qlzg_subject.attrs} / {@code qlzg_subject_index} 派生，
+     * 以及 {@code qlzg_case_adjustment} 那一张因素表。8 条（R38/R39/R40/R41/R42 + R49/R51/R52）
      *
-     * <p>🔴 这 5 条<b>全部</b>是 {@code enabled=0} 的（它们落在 R37–R46 那一段里，
-     * 分属品类专属方法学，MVP 之外）。所以 I5 第一次跑复核时这个根<b>一条也用不上</b>，
+     * <p>🔴 脚本 43 之前这个根<b>一条也用不上</b>：那 5 条全是 {@code enabled=0} 的
+     * （它们落在 R37–R46 那一段里，分属品类专属方法学，MVP 之外），
      * 而 loader 仍然必须声明它 —— 处置 5 只翻 {@code enabled}、不重灌，
      * 哪天 I17 上线把 R38 打开，漏声明的后果是整次运行 FAILED。
+     *
+     * <p>📌 脚本 43 之后它<b>真的被用上了</b>：R49（正文写的剩余年期 vs 按证载终止日期
+     * 推算出来的那一个）、R51（终选案例的建成年代与标的不同、而因素表上
+     * {@code factor_built_year} 那一项<b>没有</b>做修正）、R52（同一个形状，
+     * 换 {@code factor_building_structure}，且两半都读冻结明细）三条都读这个根，
+     * 于是 loader 第一次真的产出 {@code subject.*} 事实。
+     * 🔴 R51 的措辞刻意<b>不是</b>「建成年代三处一致」：它比的是<b>两处</b>
+     * （{@code attrs.built_year} 与 {@code qlzg_case.built_year}），
+     * 而第三样东西是<b>系数</b>、不是又一个年代 —— 说成「三处一致」会让人以为
+     * 因素明细里的 {@code case_value} 也参与了比较，而它<b>刻意没有</b>
+     * （理由见 {@code QlzgRuleFactLoader#caseAdjustmentMapper} 的注释：
+     * 那一列是脚本 41 从 {@code qlzg_case.built_year} 抄过去的，
+     * 读它会让 §10.8 那条反向变异验不出来）。
+     * 🔴 但那 5 条老规则<b>仍然全部停用</b>，它们引用的 7 个事实
+     * （{@code mineScale} / {@code remainingServiceYears} / {@code forestAgeClass} 等）
+     * 也<b>仍然 {@code available=false}</b> —— 别因为「这个根现在有人在用」
+     * 就顺手把它们翻过来，那正是脚本 07 纪律 (a) 点名要防的形状。
      */
     public static final String SUBJECT_ROOT = "subject";
 

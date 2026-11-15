@@ -6,6 +6,8 @@ import cn.enlev.ainb.framework.tenant.core.context.TenantContextHolder;
 import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.category.QlzgCategoryDO;
 import cn.enlev.ainb.module.qlzg.dal.mysql.category.QlzgCategoryMapper;
+import cn.enlev.ainb.module.qlzg.enums.QlzgFactorGroupEnum;
+import cn.enlev.ainb.module.qlzg.enums.QlzgParamScopeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,8 +31,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@link QlzgCategoryServiceImpl} 里<b>召回层与打分表那两组自检</b>的单元测试
  *
- * <h3>🔴 为什么单独给这两个解析器写测试，而 param_schema / material_checklist 没有</h3>
- * 判据还是「坏了会不会被发现」。那两组自检拦下的错误<b>全部</b>是静默的，
+ * <h3>🔴 为什么给这几个解析器写测试，而 material_checklist 没有</h3>
+ * 判据还是「坏了会不会被发现」。这些自检拦下的错误<b>全部</b>是静默的，
  * 而且静默的方式恰恰是「结果看着合理」：
  * <ul>
  *   <li><b>软层缺阈值</b> —— 读到 {@code null} → 比较恒假 → 面积窗 / 时点窗 / 距离窗
@@ -45,15 +47,26 @@ import static org.mockito.Mockito.when;
  *   <li><b>{@code determinism} 块在替引擎撒谎</b> —— 声明 {@code double} 而实现是
  *       {@code BigDecimal} 时，下一个人会<b>照着声明去改实现</b>，
  *       于是 D5「同输入两次跑结果一致」被一份配置文件废掉。</li>
+ *   <li><b>因素项缺 {@code chain_param_key} 或 {@code factor_sort}</b>（脚本 36 那 53 项）
+ *       —— 缺前者：聚合器归不了组，评估师填的那一格系数<b>不进任何类别合计</b>，
+ *       而纸上的因素表照印这一行，只留一条读作「已跳过」的 WARN。
+ *       缺后者更坏：渲染方跳过没有序号的项、聚合方照收，于是<b>纸上印 52 行、
+ *       类别合计按 53 项算</b> —— 合计偏 100，修正系数偏约 1%，报告照出、无异常。
+ *       见 {@link ParamSchema}。</li>
  * </ul>
- * 这四类错误没有一个能从召回结果里看出来，只能从配置里看出来 ——
+ * 这几类错误没有一个能从召回结果或报告成品里看出来，只能从配置里看出来 ——
  * 所以它们必须在<b>解析的那一刻</b>炸，而本类钉的就是「确实炸了」。
+ *
+ * <p>{@code material_checklist} 仍然没有测试：它今天只有一个消费方（资料清单的渲染），
+ * 配错了当场就在页面上看得见，不属于「静默」那一类。
  *
  * <h3>🔴 反向也钉：几条<b>刻意不校验</b>的，用例守着它们别被「顺手补上」</h3>
  * 层号重复或跳号不报错（{@link RecallLayers#duplicateOrSkippingLayerNumbersAreAllowed()}）、
  * {@code determinism} 整块缺失不报错（{@link ScoreWeights#aMissingDeterminismBlockIsAllowed()}）、
  * {@code field} 是不是已知事实键<b>不在这里</b>校验（包环，落在
- * {@code QlzgCaseRecallServiceImpl}）。补上任意一条都会让一个手误把整个品类变成不可用，
+ * {@code QlzgCaseRecallServiceImpl}）、非因素项上多出来的 {@code chain_param_key} /
+ * {@code factor_sort} 不报错（{@link ParamSchema#strayChainKeysOnANonFactorItemAreAllowed()}）。
+ * 补上任意一条都会让一个手误把整个品类变成不可用，
  * 而「品类不可用」的表现是<b>所有</b>项目的召回一起打不开。
  *
  * <h3>🔴 喂的是<b>真 JSON 字符串</b>，不是造好的对象</h3>
@@ -528,6 +541,133 @@ public class QlzgCategoryServiceImplTest extends BaseMockitoUnitTest {
         }
     }
 
+    // ==================== param_schema ====================
+
+    @Nested
+    @DisplayName("🔴 param_schema 的因素项：三条自检各挡一种「纸上印了、算式没收」的分叉")
+    class ParamSchema {
+
+        /**
+         * 一份合法的因素项，逐字取脚本 36 的第 18 项（朝向）
+         *
+         * <p>🔴 喂<b>真 JSON 字符串</b>的理由与本类其余两组相同：
+         * {@code factor_group} / {@code factor_sort} / {@code chain_param_key} 三个键
+         * 全靠 {@code @JsonAlias} 才读得进来，而别名掉了<b>不报错</b> ——
+         * 三个字段一起变成 {@code null}，{@code factorItem()} 随之变假，
+         * 于是这三条自检<b>整组空转</b>，而用例若是用 setter 造对象就永远发现不了。
+         */
+        private String factorItem(String group, Integer sort, String chainKey) {
+            StringBuilder json = new StringBuilder("{\"key\":\"factor_orientation\",\"label\":\"朝向\","
+                    + "\"type\":\"STRING\",\"scope\":\"SUBJECT_ATTR\","
+                    + "\"required\":false,\"indexed\":false");
+            if (group != null) {
+                json.append(",\"factor_group\":\"").append(group).append('"');
+            }
+            if (sort != null) {
+                json.append(",\"factor_sort\":").append(sort);
+            }
+            if (chainKey != null) {
+                json.append(",\"chain_param_key\":\"").append(chainKey).append('"');
+            }
+            return json.append('}').toString();
+        }
+
+        private List<QlzgParamSchemaItem> parse(String... itemJsons) {
+            givenParamSchema("[" + String.join(",", itemJsons) + "]");
+            return categoryService.getParamSchemaItems(CATEGORY_CODE, QlzgParamScopeEnum.SUBJECT_ATTR);
+        }
+
+        @Test
+        @DisplayName("合法的因素项通过，且分组码解析成中文小标题（渲染方拿到的是 label 不是 code）")
+        void aWellFormedFactorItemCarriesTheTrioAndItsChineseLabel() {
+            List<QlzgParamSchemaItem> items = parse(factorItem("LOCATION_POSITION", 18, "adj_location"));
+
+            assertEquals(1, items.size());
+            QlzgParamSchemaItem item = items.get(0);
+            assertTrue(item.factorItem());
+            assertEquals("LOCATION_POSITION", item.getFactorGroup());
+            assertEquals(18, item.getFactorSort());
+            assertEquals("adj_location", item.getChainParamKey());
+            // 🔴 这一条是阶段 3 渲染方的数据来源：纸上要印「位置状况」，
+            //    不是 LOCATION_POSITION —— 那会把一个内部标识印进要归档 30 年的法定报告，
+            //    而它不报错。认不出来时也不许退化成印 code（见 factorGroupEnum 的注释）。
+            assertEquals(QlzgFactorGroupEnum.LOCATION_POSITION, item.factorGroupEnum());
+            assertEquals("位置状况", item.factorGroupEnum().getLabel());
+        }
+
+        @Test
+        @DisplayName("🔴 分组码不认识 → 报错，文案点名那个键、那个码与正本清单在哪")
+        void anUnknownFactorGroupIsRejected() {
+            // LOCATION_POSITON 少一个 I：一个手误，而它的后果是「整组因素没有小标题」
+            // 或「内部标识印进法定报告」，两种都不报错
+            assertRejected(() -> parse(factorItem("LOCATION_POSITON", 18, "adj_location")),
+                    "param_schema", "factor_orientation", "LOCATION_POSITON", "QlzgFactorGroupEnum");
+        }
+
+        @Test
+        @DisplayName("🔴 缺 chain_param_key → 报错：聚合器归不了组，那一格系数不进任何类别合计")
+        void aFactorItemWithoutItsChainStepIsRejected() {
+            assertRejected(() -> parse(factorItem("LOCATION_POSITION", 18, null)),
+                    "param_schema", "factor_orientation", "chain_param_key", "不进任何类别合计");
+        }
+
+        @Test
+        @DisplayName("🔴 缺 factor_sort → 报错：渲染按它排序而聚合不看它，缺了会纸上少一行、合计多算一项")
+        void aFactorItemWithoutItsDisplayOrderIsRejected() {
+            assertRejected(() -> parse(factorItem("LOCATION_POSITION", null, "adj_location")),
+                    "param_schema", "factor_orientation", "factor_sort", "纸上少一行");
+        }
+
+        @Test
+        @DisplayName("🔴 分组为空串等同于没声明：它不是一个「有分组、没链步」的合法因素项")
+        void aBlankFactorGroupIsNotAFactorItem() {
+            // factorItem() 的判据是「非空且非空白」。若空串也算声明了分组，
+            // 这一项会走进三条自检、被「缺 chain_param_key」拦下 ——
+            // 而它本来只想当一个普通属性项，于是品类因为一个空串整个不可用
+            List<QlzgParamSchemaItem> items = parse(factorItem("", null, null));
+
+            assertEquals(1, items.size());
+            assertFalse(items.get(0).factorItem());
+        }
+
+        @Test
+        @DisplayName("🔴 反向钉：非因素项上多出来的 chain_param_key / factor_sort【刻意不拦】")
+        void strayChainKeysOnANonFactorItemAreAllowed() {
+            // 与 indexed 出现在非 SUBJECT_ATTR 项上那条同一个处置口径：
+            // 这两个键对非因素项没有对应行为，见到就忽略。
+            // 报错会让一个无害的冗余键把整个品类变成不可用，
+            // 而「品类不可用」的表现是所有项目的召回与属性表单一起打不开。
+            List<QlzgParamSchemaItem> items = parse(
+                    "{\"key\":\"building_area\",\"label\":\"建筑面积\",\"type\":\"DECIMAL\","
+                            + "\"scope\":\"SUBJECT_ATTR\",\"required\":true,\"indexed\":true,"
+                            + "\"scale\":2,\"rounding\":\"HALF_UP\","
+                            + "\"chain_param_key\":\"adj_physical\",\"factor_sort\":99}");
+
+            assertEquals(1, items.size());
+            assertFalse(items.get(0).factorItem(), "判据是 factor_group，不是 chain_param_key 非空");
+            assertEquals("adj_physical", items.get(0).getChainParamKey(), "冗余键仍然读得出来，只是没人消费");
+        }
+
+        @Test
+        @DisplayName("🔴 九个分组映射到五个 chain_param_key：LAND 与 BUILDING 同属 adj_physical，各出一个 label")
+        void twoGroupsMayShareOneChainStepAndStillRenderTwoSubHeaders() {
+            List<QlzgParamSchemaItem> items = parse(
+                    factorItem("LOCATION_POSITION", 18, "adj_location")
+                            .replace("factor_orientation", "factor_orientation_a"),
+                    factorItem("LAND", 29, "adj_physical")
+                            .replace("factor_orientation", "factor_land_usage"),
+                    factorItem("BUILDING", 34, "adj_physical")
+                            .replace("factor_orientation", "factor_floor_height"));
+
+            assertEquals(3, items.size());
+            assertEquals(List.of("adj_location", "adj_physical", "adj_physical"),
+                    items.stream().map(QlzgParamSchemaItem::getChainParamKey).toList(),
+                    "🔴 聚合按【步】归组：后两项进同一个类别合计，纸上却是两个小标题");
+            assertEquals(List.of("位置状况", "土地实物状况", "建筑物实物状况"),
+                    items.stream().map(i -> i.factorGroupEnum().getLabel()).toList());
+        }
+    }
+
     // ==================== 桩与断言 ====================
 
     private void givenLayers(String json) {
@@ -545,11 +685,31 @@ public class QlzgCategoryServiceImplTest extends BaseMockitoUnitTest {
      * 变成在验另一列的内容
      */
     private void givenCategory(String layersJson, String weightsJson) {
+        QlzgCategoryDO category = newCategoryStub();
+        category.setCaseRecallLayers(layersJson);
+        category.setCaseScoreWeights(weightsJson);
+        stubCategory(category);
+    }
+
+    /**
+     * 只给 {@code param_schema}，理由与 {@link #givenCategory} 那条相同：
+     * {@code getParamSchemaItems} 只读这一列，另两列塞了值也读不到，
+     * 而塞了值会让「本组用例到底在验哪一列」变得看不出来
+     */
+    private void givenParamSchema(String paramSchemaJson) {
+        QlzgCategoryDO category = newCategoryStub();
+        category.setParamSchema(paramSchemaJson);
+        stubCategory(category);
+    }
+
+    private static QlzgCategoryDO newCategoryStub() {
         QlzgCategoryDO category = new QlzgCategoryDO();
         category.setCategoryCode(CATEGORY_CODE);
         category.setCaseKind("REAL_ESTATE_TRANSACTION");
-        category.setCaseRecallLayers(layersJson);
-        category.setCaseScoreWeights(weightsJson);
+        return category;
+    }
+
+    private void stubCategory(QlzgCategoryDO category) {
         when(categoryMapper.selectVisibleByCode(TENANT_ID, CATEGORY_CODE)).thenReturn(category);
     }
 

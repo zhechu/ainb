@@ -1,8 +1,11 @@
 package cn.enlev.ainb.module.qlzg.service.report;
 
+import cn.enlev.ainb.framework.common.exception.ServiceException;
 import cn.enlev.ainb.framework.common.util.json.JsonUtils;
 import cn.enlev.ainb.framework.security.core.util.SecurityFrameworkUtils;
 import cn.enlev.ainb.module.qlzg.controller.admin.calculation.vo.QlzgCalcResultRespVO;
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveReqVO;
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldMaterialAttachReqVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldPendingRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldRespVO;
@@ -207,6 +210,107 @@ public class QlzgReportFieldServiceImpl implements QlzgReportFieldService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long saveFieldValue(QlzgReportFieldSaveReqVO reqVO) {
+        // 🔴 逐格保存就是「校验一遍 + 写一遍」，与批量走的是同两个方法。
+        //    拆成两半不是为了批量才拆的：拆完之后「批量会不会写脏」这件事
+        //    变成结构上写不出来（校验那一半不碰任何 Mapper 的写方法），
+        //    而不是靠一句注释拜托下一个人别在事务里提前写
+        return write(prepare(reqVO), reqVO);
+    }
+
+    /**
+     * 🔴 <b>不做批量优化</b>：每一条都走完整的 {@link #prepare}，闸 A 一格都不跳
+     *
+     * <p>这一句是 D-6 登记的义务，也是风险表第 12 条。为性能把校验挪到批量之外
+     * （「先批量 insert，再统一扫一遍闸 A」）看着只是换个顺序，
+     * 实际是给约 90 个格子开一个数值泄漏后门：本仓没有任何一条复核规则
+     * 能抓住 AI 编出来的数字 —— R07 比的是大写与小写，而两者由同一个错数生成；
+     * R09 比的是离散度，而三个方法用同一个编出来的参数时离散度照样在 20% 以内。
+     * 而这一格是要归档 30 年、要报备的数字。
+     *
+     * <h3>🔴 为什么是「先全部校验、再全部写」，而不是「逐条校验并写、末尾回滚」</h3>
+     * 因为<b>部分提交在这张表上是不可恢复的</b>，三条实测依据：
+     * <ol>
+     *   <li>{@code qlzg_report_field} 的 {@code idx_report_key (report_id, field_key)}
+     *       <b>不是唯一索引</b>（{@code 2026-10-30-qlzg-04-report-tables.sql:427}），
+     *       而 {@code QlzgReportRenderModel#indexByFieldKey} 一个键<b>只渲一行</b>
+     *       （{@code sort} 最小的那一行）。于是「写了一半 → 前端重发整批」
+     *       会给已写成的那些格再造一行，而<b>第二行静默不渲染</b>：
+     *       库里两行、纸上一行、全程 200 无异常；</li>
+     *   <li>{@link #insertField} 是先 {@code insert} 字段行、<b>后</b>
+     *       {@code resolveProvenanceId}（它会抛），所以一条失败的格子可能留下一行
+     *       <b>没有溯源</b>的记录 —— 而它要等到定稿那一刻才以
+     *       {@code REPORT_NUMERIC_FIELD_UNTRACED} 报出来，
+     *       那时候谁也想不起来是哪一次批量留的；</li>
+     *   <li>本仓<b>没有</b> {@code setRollbackOnly} 的先例（全后端唯一一处命中是
+     *       一句测试注释，说的正是「回滚是靠<b>异常逃出去</b>触发的」）。
+     *       在这里引入一个只有批量用的回滚机制，等于让「批量成不成」这件事
+     *       依赖一段没有任何测试能覆盖的代码路径。</li>
+     * </ol>
+     *
+     * <p>✅ 于是这里选的是<b>不需要回滚机制</b>的形状：{@link #prepare} 整段只读，
+     * 所以「有格子被拒」这一刻<b>库里什么都没发生</b>，可以直接返回那个结构化响应体
+     * （HTTP 200、{@code code} 0，见 {@code QlzgReportFieldBatchSaveRespVO}）。
+     * {@code succeeded} 因此只有 {@code total} 与 {@code 0} 两个取值，
+     * 那一句话是<b>实现的结果</b>，不是承诺。
+     *
+     * <h3>⚠️ 写入阶段仍然可能抛，那时是整体回滚</h3>
+     * {@link #write} 里只剩 {@code resolveProvenanceId} 一类会抛的东西
+     * （MANUAL / PHRASE 的溯源行是<b>写</b>出来的，搬不进只读的那一半）。
+     * 它抛出去，事务按本仓一贯的方式回滚，前端拿到一个 {@code code != 0} 的响应体 ——
+     * 响着失败，比静默的半截好。
+     *
+     * <h3>🔴 刻意<b>不</b>检查批内的重复 {@code fieldKey}</h3>
+     * 同一个键出现两次是<b>合法</b>的：两条 item 各自显式传了不同的 {@code sectionId}
+     * 时，{@code REPORT_FIELD_SECTION_AMBIGUOUS} 压根不会触发（那条只在
+     * {@code sectionId} 为空、而两个节都声明了这个键时才报）。
+     * 一刀切禁掉重复键，就会让批量对同一份请求给出与 {@code /field/save}
+     * <b>不同的</b>判定 —— 那是本仓最忌讳的「两套实现」。
+     * 风险如实记在这里：批内两条同键且都不传 {@code sectionId} 的 item，
+     * 会各自反查到<b>同一节</b>、各写一行，于是撞上上面第 ① 条那个「第二行不渲染」。
+     * 前端按「一格一条」装配请求就不会造出这个形状
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public QlzgReportFieldBatchSaveRespVO saveFieldValueBatch(QlzgReportFieldBatchSaveReqVO reqVO) {
+        List<QlzgReportFieldSaveReqVO> items = reqVO.getItems();
+        List<PreparedField> prepared = new ArrayList<>(items.size());
+        List<QlzgReportFieldBatchSaveRespVO.Failure> failures = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            QlzgReportFieldSaveReqVO item = items.get(i);
+            // 🔴 覆盖而不是校验：理由见 QlzgReportFieldBatchSaveReqVO 的类注释。
+            //    覆盖之后「跨报告搬值」在结构上写不出来，而归属那两道校验照旧是响的
+            item.setReportId(reqVO.getReportId());
+            try {
+                prepared.add(prepare(item));
+            } catch (ServiceException e) {
+                // 🔴 只收 ServiceException：它是「这一格填得不对」那一族。
+                //    别的运行时异常（快照读不出来、JSON 解析炸了）一律<b>逃出去</b> ——
+                //    那说明这一批压根没能被理解，收集它当「第 7 格不合格」是撒谎
+                failures.add(new QlzgReportFieldBatchSaveRespVO.Failure(
+                        i, item.getFieldKey(), e.getCode(), e.getMessage()));
+            }
+        }
+        if (!failures.isEmpty()) {
+            // 🔴 走到这里时库里一个字节都没写：prepare 整段只读
+            return new QlzgReportFieldBatchSaveRespVO(items.size(), 0, failures);
+        }
+        for (int i = 0; i < prepared.size(); i++) {
+            write(prepared.get(i), items.get(i));
+        }
+        return new QlzgReportFieldBatchSaveRespVO(items.size(), prepared.size(), List.of());
+    }
+
+    /**
+     * 🔴 只读的一半：把「这一格能不能写、要写成什么形状」全部问完，<b>一个字节都不落库</b>
+     *
+     * <p>它与 {@link #write} 的分工就是批量那条纪律的兑现方式：判据全在这里，
+     * 于是「有格子被拒」与「已经写了几格」这两件事不可能同时成立。
+     *
+     * <p>🔴 语句顺序与拆分之前<b>逐条相同</b>：闸 A 排在值形状之前（理由见接口注释），
+     * 改值那一支的归属校验排在反查章节之前。批量收集到的错误顺序因此与
+     * 逐格提交时抛出的顺序一致 —— 评估师在两种入口下看到的是同一句话
+     */
+    private PreparedField prepare(QlzgReportFieldSaveReqVO reqVO) {
         QlzgReportDO report = requireEditableReport(reqVO.getReportId());
         QlzgReportSectionDO section = requireSectionInReport(report.getId(), reqVO.getSectionId());
 
@@ -238,15 +342,97 @@ public class QlzgReportFieldServiceImpl implements QlzgReportFieldService {
         validateValueShape(reqVO.getFieldKind(), reqVO.getValueStr(), reqVO.getValueNum(),
                 reqVO.getValueDate(), reqVO.getValueJson());
 
-        boolean marked = resolveMarked(sourceType);
-        if (reqVO.getId() == null) {
-            // 🔴 新建就在这一支补齐章节：改值那一支要先读出整行才知道它原来绑在哪一节，
-            //    而「原来绑着就不动」这个判据只有拿到那一行才判得了（见 updateField）
-            QlzgReportSectionDO bound = section != null
-                    ? section : deriveSection(report, reqVO.getFieldKey(), frozenSchema);
-            return insertField(report, bound, reqVO, kind, sourceType, marked);
+        // 🔴 改值那一支要读出的整行也在这一半里读：它的两道归属校验是<b>判据</b>，
+        //    而「原来绑在哪一节」这个判据只有拿到那一行才判得了
+        QlzgReportFieldDO existingRow = null;
+        if (reqVO.getId() != null) {
+            existingRow = reportFieldMapper.selectById(reqVO.getId());
+            if (existingRow == null) {
+                throw exception(REPORT_FIELD_NOT_EXISTS);
+            }
+            if (!Objects.equals(existingRow.getReportId(), report.getId())) {
+                // 🔴 这一句是「一格值能不能被搬到另一份报告上」的唯一防线。
+                //    少了它，前端传一个别的报告的字段编号 + 本报告的 reportId，
+                //    就会把那份报告的值改成本报告提交的值，而两边都返回 200
+                // 🔴 不复用 REPORT_SECTION_NOT_IN_REPORT：那条的文案说的是「章节」，
+                //    而这里坏的是「字段」。评估师照着一句讲章节的话去查字段归属，
+                //    会先把章节树翻一遍
+                throw exception(REPORT_FIELD_NOT_IN_REPORT, existingRow.getId(), report.getId());
+            }
         }
-        return updateField(report, section, frozenSchema, reqVO, kind, sourceType, marked);
+        return new PreparedField(report, section,
+                boundSection(report, section, existingRow, reqVO.getFieldKey(), frozenSchema),
+                kind, sourceType, existingRow);
+    }
+
+    /**
+     * 🔴 写的一半：只装配与落库，<b>不再判任何业务规则</b>
+     *
+     * <p>这一段里剩下的唯一一处会抛的是 {@code resolveProvenanceId}
+     * （MANUAL / PHRASE 的溯源行是<b>写</b>出来的，搬不进只读的那一半）。
+     * 它抛出去就让事务回滚，见 {@link #saveFieldValueBatch} 的注释
+     */
+    private Long write(PreparedField prepared, QlzgReportFieldSaveReqVO reqVO) {
+        boolean marked = resolveMarked(prepared.sourceType());
+        if (prepared.existingRow() == null) {
+            return insertField(prepared.report(), prepared.boundSection(), reqVO,
+                    prepared.kind(), prepared.sourceType(), marked);
+        }
+        return updateField(prepared, reqVO, marked);
+    }
+
+    /**
+     * 这一格要绑在哪一节
+     *
+     * <p>🔴 三种情况，只有第 ③ 种要反查：
+     * ① 调用方显式传了章节 → 就是它（{@code requireSectionInReport} 已经校过归属）；
+     * ② 没传、而库里那一行本来就绑着 → 返回 {@code null} 表示<b>不动这一列</b>。
+     *    「省略 sectionId」的意思是【不改这一列】，与 {@code sort} 那一句同一个约定；
+     *    而设成 null 在本表根本写不进去 —— {@code section_id} 没挂
+     *    {@code FieldStrategy.ALWAYS}，MP 的 NOT_NULL 更新策略会把它从 UPDATE 里整个摘掉。
+     *    所以「传空 = 解绑」这件事谁都做不到，那就别在写入那一半里写一句
+     *    看着像解绑、实际什么都没发生的赋值；
+     * ③ 没传、而库里那一行也是空的（新建时恒为这一支）→ 按冻结快照反查补上。
+     *    🔴 这一支正是存量孤儿行的修复路径：报告 13 那 28 行就是这么来的，
+     *    它们渲进了 Word，而复核看见的是一份全空的报告
+     *
+     * @param existingRow 改值时读出的那一行，新建时为 {@code null}
+     * @return 要写进 {@code section_id} 的那一节；{@code null} = 不动这一列
+     */
+    private QlzgReportSectionDO boundSection(QlzgReportDO report, QlzgReportSectionDO section,
+                                             QlzgReportFieldDO existingRow, String fieldKey,
+                                             QlzgSectionSchema frozenSchema) {
+        if (section != null) {
+            return section;
+        }
+        if (existingRow != null && existingRow.getSectionId() != null) {
+            return null;
+        }
+        return deriveSection(report, fieldKey, frozenSchema);
+    }
+
+    /**
+     * {@link #prepare} 问完之后，{@link #write} 要用的全部东西
+     *
+     * @param report        这一格所属的报告（{@code requireEditableReport} 已经校过可编辑）
+     * @param section       请求里<b>显式传</b>的那一节，可为 {@code null}。
+     *                      🔴 它与 {@code boundSection} <b>不是</b>同一个东西，
+     *                      而写入那一半两个都要：建溯源行时，新建传的是解析出来的那一节、
+     *                      改值传的是请求里那一节 —— 这个不对称是拆分之前就有的，逐字保留
+     * @param boundSection  要写进 {@code section_id} 的那一节，{@code null} = 不动这一列，
+     *                      见 {@link #boundSection} 的三种情况
+     * @param kind          字段种类（已解析成枚举，{@code null} 的那一支在 prepare 里就抛了）
+     * @param sourceType    值的来源（同上）
+     * @param existingRow   改值时读出的那一行，新建时为 {@code null}。
+     *                      🔴 带着它而不是到写入那一半再 {@code selectById} 一次：
+     *                      类注释第一段那条「读出整行再改」的纪律要求读与写在同一个上下文里，
+     *                      而批量时两次读之间还夹着别的 89 格
+     */
+    private record PreparedField(QlzgReportDO report, QlzgReportSectionDO section,
+                                 QlzgReportSectionDO boundSection,
+                                 QlzgReportFieldKindEnum kind,
+                                 QlzgReportFieldSourceTypeEnum sourceType,
+                                 QlzgReportFieldDO existingRow) {
     }
 
     @Override
@@ -743,49 +929,25 @@ public class QlzgReportFieldServiceImpl implements QlzgReportFieldService {
         return row.getId();
     }
 
-    private Long updateField(QlzgReportDO report, QlzgReportSectionDO section,
-                             QlzgSectionSchema frozenSchema,
-                             QlzgReportFieldSaveReqVO reqVO,
-                             QlzgReportFieldKindEnum kind,
-                             QlzgReportFieldSourceTypeEnum sourceType, boolean marked) {
-        // 🔴 读出整行再改，理由见类注释第一段
-        QlzgReportFieldDO row = reportFieldMapper.selectById(reqVO.getId());
-        if (row == null) {
-            throw exception(REPORT_FIELD_NOT_EXISTS);
-        }
-        if (!Objects.equals(row.getReportId(), report.getId())) {
-            // 🔴 这一句是「一格值能不能被搬到另一份报告上」的唯一防线。
-            //    少了它，前端传一个别的报告的字段编号 + 本报告的 reportId，
-            //    就会把那份报告的值改成本报告提交的值，而两边都返回 200
-            // 🔴 不复用 REPORT_SECTION_NOT_IN_REPORT：那条的文案说的是「章节」，
-            //    而这里坏的是「字段」。评估师照着一句讲章节的话去查字段归属，
-            //    会先把章节树翻一遍
-            throw exception(REPORT_FIELD_NOT_IN_REPORT, row.getId(), report.getId());
-        }
+    private Long updateField(PreparedField prepared, QlzgReportFieldSaveReqVO reqVO,
+                             boolean marked) {
+        QlzgReportDO report = prepared.report();
+        QlzgReportSectionDO section = prepared.section();
+        QlzgReportFieldKindEnum kind = prepared.kind();
+        QlzgReportFieldSourceTypeEnum sourceType = prepared.sourceType();
+        // 🔴 读出整行再改，理由见类注释第一段。那一行是 {@link #prepare} 读的，
+        //    两道归属校验也在那一半里 —— 它们是<b>判据</b>，不该混在装配里
+        QlzgReportFieldDO row = prepared.existingRow();
         boolean wasConfirmed = Boolean.TRUE.equals(row.getIsConfirmed());
         boolean valueChanged = valueChanged(row, reqVO);
         // 🔴 先取出来：下面 setProvenanceId 一盖就读不到了，
         //    而「值没动就沿用原来那一行」这个判据要的正是它
         Long previousProvenanceId = row.getProvenanceId();
 
-        // 🔴 三种情况，只有第 ③ 种要动这一列：
-        //    ① 调用方显式传了章节 → section 就是它（requireSectionInReport 已经校过归属）；
-        //    ② 没传、而库里那一行本来就绑着 → 不动。「省略 sectionId」的意思是【不改这一列】，
-        //       与下面 sort 那一句同一个约定；而设成 null 在本表根本写不进去 ——
-        //       section_id 没挂 FieldStrategy.ALWAYS，MP 的 NOT_NULL 更新策略
-        //       会把它从 UPDATE 里整个摘掉。所以「传空 = 解绑」这件事谁都做不到，
-        //       那就别在这里写一句看着像解绑、实际什么都没发生的赋值；
-        //    ③ 没传、而库里那一行也是空的 → 按冻结快照反查补上。
-        //       🔴 这一支正是存量孤儿行的修复路径：报告 13 那 28 行就是这么来的，
-        //       它们渲进了 Word，而复核看见的是一份全空的报告
-        if (section != null) {
-            row.setSectionId(section.getId());
-        } else if (row.getSectionId() == null) {
-            QlzgReportSectionDO derived =
-                    deriveSection(report, reqVO.getFieldKey(), frozenSchema);
-            if (derived != null) {
-                row.setSectionId(derived.getId());
-            }
+        // 🔴 三种情况（显式传了 / 本来就绑着 / 反查补上）的判据在 boundSection 的注释里，
+        //    返回 null 的意思是【不动这一列】
+        if (prepared.boundSection() != null) {
+            row.setSectionId(prepared.boundSection().getId());
         }
         row.setFieldKey(reqVO.getFieldKey());
         row.setFieldKind(kind.getKind());

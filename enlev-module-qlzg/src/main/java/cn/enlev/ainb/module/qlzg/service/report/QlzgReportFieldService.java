@@ -1,5 +1,7 @@
 package cn.enlev.ainb.module.qlzg.service.report;
 
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveReqVO;
+import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldBatchSaveRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldMaterialAttachReqVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldPendingRespVO;
 import cn.enlev.ainb.module.qlzg.controller.admin.report.vo.QlzgReportFieldRespVO;
@@ -56,11 +58,46 @@ public interface QlzgReportFieldService {
      * 或「四态填了两态」，而评估师照着改<b>值</b>，改完再提交，这一次闸 A 才拦 ——
      * 他会认为平台在挤牙膏。先报「AI 不许产数字」，他一次就知道这一格根本不该由 AI 填。
      *
+     * <p>🔴 实现里这条链被切成<b>只读的一半</b>与<b>写的一半</b>两个私有方法
+     * （{@code prepare} / {@code write}），本方法就是「prepare 再 write」。
+     * 切分是为了 {@link #saveFieldValueBatch}：判据全在只读那一半里，
+     * 于是「有格子被拒」与「已经写了几格」不可能同时成立 ——
+     * 那个性质是<b>结构性</b>的，不靠回滚。🔴 所以改动这条链时不要把任何一个判据
+     * 挪进写的那一半：挪一个，批量就多一种「写了一半才发现不合格」的形状
+     *
      * @throws cn.enlev.ainb.framework.common.exception.ServiceException
      *         报告不存在 / 已定稿 / 章节不属于这份报告 / 字段键不在品类的合法集合里 /
      *         枚举值不认得 / <b>闸 A</b>（{@code GATE_A_NUMERIC_LEAK}）/ 值形状不对
      */
     Long saveFieldValue(QlzgReportFieldSaveReqVO reqVO);
+
+    /**
+     * 🔴 一次写下一整批格子 —— 而它<b>不是</b>「把 N 次校验合成一次」
+     *
+     * <p>每一条都走<b>完整</b>的 {@link #saveFieldValue} 那条校验链，
+     * 闸 A（AI 不许产数字）一格都不跳。这一句是 D-6 登记的义务，
+     * 也是风险表第 12 条：为性能把闸 A 挪到批量之外，
+     * 等于给约 90 个格子开一个数值泄漏后门，而本仓没有任何一条复核规则
+     * 能抓住 AI 编出来的数字。
+     *
+     * <p>🔴 <b>要么全写、要么一格不写</b>，于是 {@code succeeded} 只有
+     * {@code total} 与 {@code 0} 两个取值。三条实测依据（部分提交为什么不可恢复：
+     * {@code idx_report_key} 不是唯一索引 + 一个键只渲一行 + 字段行先 insert
+     * 而溯源后解析）写在实现类的 {@code saveFieldValueBatch} 注释里。
+     *
+     * <p>🔴 <b>本方法不抛「格子填得不对」这一族的错</b>，它们进
+     * {@code failures} 清单一次性返回，HTTP 200、body 的 {@code code} 也是 0 ——
+     * 抛第一个错就退化成逐个试，而一次批量要等半分钟。
+     * ⚠️ 于是取证脚本<b>不能</b>用 {@code %{http_code}} 判成败（本应用对所有错误都返回 200），
+     * 也不能只看 {@code code == 0}，要读 {@code failures} 的长度。
+     * <p>⚠️ 写入阶段（建溯源行那几处）仍然会抛，那时是<b>整体回滚</b> +
+     * 一个 {@code code != 0} 的响应体 —— 响着失败，不是半截成功
+     *
+     * @param reqVO 一批格子。🔴 外层的 {@code reportId} 会<b>覆盖</b>每条 item 里的同名列，
+     *              于是「一条批量请求跨两份报告」在结构上写不出来
+     * @return {@code total} / {@code succeeded} / {@code failures}
+     */
+    QlzgReportFieldBatchSaveRespVO saveFieldValueBatch(QlzgReportFieldBatchSaveReqVO reqVO);
 
     /**
      * 把一条话术插进报告：渲染 → 写行（{@code source_type=PHRASE}）→ 命中 +1

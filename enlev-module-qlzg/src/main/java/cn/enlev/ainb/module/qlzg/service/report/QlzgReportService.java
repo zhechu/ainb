@@ -148,26 +148,39 @@ public interface QlzgReportService {
      * <ol>
      * <li>{@code word_file_id} 非空 —— 至少成文过一次（{@code REPORT_WORD_FILE_MISSING}）；</li>
      * <li>{@code compose_stale = 0} —— 那份 Word 还是库里的值（{@code REPORT_COMPOSE_STALE}）；</li>
-     * <li>三个测量列<b>都不是 NULL</b> —— 这一份产物<b>有</b>闸 B 的测量记录
+     * <li>五个测量列<b>都不是 NULL</b> —— 这一份产物<b>有</b>闸 B 的测量记录
      *     （{@code REPORT_COMPOSE_COUNTS_UNMEASURED}）。🔴 {@code NULL} 与 {@code 0}
      *     不是一回事：前者是「这份 Word 从来没被测过」，后者是「测过了、一个都没有」。
-     *     后两列由脚本 21 / 23 后加，加列时都是 {@code NOT NULL DEFAULT 0}，
+     *     中间两列由脚本 21 / 23 后加，加列时都是 {@code NOT NULL DEFAULT 0}，
      *     于是那一刻库里已有的行全部拿到一个<b>看起来像测量结果</b>的假 0，
      *     而这一道闸与 R10（{@code zeroIfNull}）都把它当成「干净」放行 ——
-     *     脚本 31 把三列放开成可空、清掉存量行上的假 0，本道闸随之 fail closed。
-     *     出路只有<b>重新成文一次</b>：{@code updateComposeCounts} 无条件把三列一起写回去。
+     *     脚本 31 把它们放开成可空、清掉存量行上的假 0，本道闸随之 fail closed。
+     *     🔴 末两列（R55 的两个判据，脚本 43 加）<b>生下来就可空</b>，所以存量行是 NULL
+     *     而不是假 0；把它们并进这一道闸的理由<b>更重</b>：装载器同样走 {@code zeroIfNull}，
+     *     而 R55 的 expr 是 {@code == 0}，于是「没测过」与「纸上干净」在 env 里长得一模一样，
+     *     R55 会对全部存量报告<b>恒绿</b> —— 一条恒绿的 BLOCK 比没有这条规则更坏。
+     *     出路只有<b>重新成文一次</b>：{@code updateComposeCounts} 无条件把五列一起写回去。
      *     🔴 排在下面三道<b>之前</b>：一份没被测过的产物上，「残留几个占位符」
      *     这个问题本身还没有答案，先报哪一道都是替它编一个数；</li>
      * <li>{@code placeholder_remaining = 0} 且 {@code placeholder_scan_hits = 0} ——
      *     出稿期闸 B 扫渲染产物的结果（{@code REPORT_PLACEHOLDER_REMAINING}）。
      *     🔴 两个计数器<b>都要</b>看：poi-tl 扫不到名字语法不合规的占位符
      *     （{@code {{building-area}}} 这类），只看前一个的话它们会静默印在法定报告上；</li>
-     * <li>{@code value_missing_count = 0} —— 产物上没有印着【缺值】/【未映射】的格子
+     * <li>{@code value_missing_count = 0} —— 渲染模型这一份里<b>有键没拿到东西</b>
      *     （{@code REPORT_VALUE_MISSING}）。🔴 这一道<b>不能并进上一道</b>：
      *     那两个计数器认的是花括号，而缺值标记<b>刻意不带</b>花括号
      *     （带了就会与「渲染器没认出来的占位符」混成同一个数，两者的修法却完全不同 ——
      *     前者去改模板，这一个去填值）。合成一道闸的话，报错会让他去搜一份
-     *     纸上一个花括号都没有的报告。</li>
+     *     纸上一个花括号都没有的报告。
+     *     🔴 但它的采样面是<b>模型键的个数</b>，不是纸面出现次数：
+     *     {@code QlzgReportRenderModel#putTable} <b>只在整张表为 null / 空时</b>才加一条，
+     *     于是一张 22 行、其中 9 格印着【缺值】的表对它的贡献是 <b>0</b>（风险 #37）。
+     *     那 9 格由复核规则 <b>R55</b> 兜住 —— 它读的是
+     *     {@code mark_missing_count}，在渲染产物上按<b>纸上出现次数</b>数，
+     *     而那一列<b>不在本组</b>：它的闸是下面第二组（闸 C），
+     *     所以 ADVISORY / OFF 档下这一维不拦定稿。理由写在
+     *     {@code QlzgReportServiceImpl#finalizeReport} 那一段注释里，
+     *     要改就两处一起改。</li>
      * <li>每一个<b>数值</b>字段都至少有一条溯源（{@code REPORT_NUMERIC_FIELD_UNTRACED}，§11.8.3）。
      *     🔴 排在缺值闸<b>之后</b>：一格还没填值的时候它必然也没有溯源，
      *     先报本道的话评估师会去「挂依据」，而那一格压根没有值可挂 —— 两个来回。

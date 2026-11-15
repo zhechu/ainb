@@ -190,6 +190,29 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
     private static final Long STORED_FILE_ID = 11L;
     private static final String CATEGORY_CODE = "FIXTURE_CATEGORY";
 
+    /**
+     * 夹具章节树的版本号，逐字等于 {@link #SECTION_SCHEMA_JSON} 里那一行
+     *
+     * <p>🔴 文本块不能插值，所以两边各写一份，由
+     * {@code 夹具的版本号常量与JSON里那一行相同} 钉住。
+     * 漂开的后果不是静默的：{@code platformRow} 用它当「这一行跟得上今天的树」，
+     * 常量一旦落后，重发判据的版本那一条就会对<b>每一个</b>夹具命中，
+     * 于是「已存在就跳过」那一组用例全部变成「重发了一版」而红在一起 ——
+     * 而红的地方离真因（一个夹具常量）很远
+     */
+    private static final String SECTION_SCHEMA_VERSION = "FIXTURE-1.0";
+
+    /**
+     * 「上一棵树」的版本号，只用于把重发判据的版本那一条打成真
+     *
+     * <p>🔴 它<b>刻意不与任何真实版本号同形</b>（生产的写法是
+     * {@code RE_MORTGAGE_RES-1.0} / {@code -2.0}）：判据是 {@code Objects.equals}，
+     * 不是「按前缀比大小」，写成 {@code FIXTURE-0.9} 就是为了让人一眼看出
+     * 这里比的<b>只是相等</b> —— 谁要把它改成「新版本号更大才重发」，
+     * 这个夹具仍然会过，而生产上「2.0 之后又回滚到 1.0」那一支会静默失效
+     */
+    private static final String OLDER_SECTION_SCHEMA_VERSION = "FIXTURE-0.9";
+
     /** 版本行 INSERT 之后拿到的编号，见类注释里「必须回填编号」那一段 */
     private static final Long NEW_VERSION_ID = 777L;
 
@@ -556,7 +579,7 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
                         + "两条 SQL 之间被打断会留下零个或两个当前版");
         assertEquals(QlzgPlaceholderClosureStatusEnum.PASSED.getStatus(),
                 version.getPlaceholderClosureStatus());
-        assertEquals("FIXTURE-1.0", version.getSectionSchemaVersion());
+        assertEquals(SECTION_SCHEMA_VERSION, version.getSectionSchemaVersion());
         assertNotNull(version.getSectionSchemaSnapshot(), "版本行冻结的是【整棵树】，不是那三个键");
         assertNotNull(version.getFieldMappingSnapshot());
         assertNotNull(version.getSampleRenderFileId(), "③ 过了就有样例渲染件");
@@ -1003,18 +1026,23 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
     }
 
     /**
-     * 🔴 判据<b>刻意窄</b>：只看 {@code MISSING_RULE_DEMANDED_SECTION}，
-     * 不是「这份模板按今天的闸 B 有任何阻断项就重发」
+     * 🔴 判据是<b>两条</b>，都不是「这份模板按今天的闸 B 有任何阻断项就重发」：
+     * ① {@code MISSING_RULE_DEMANDED_SECTION}；② 行上的 {@code section_schema_version}
+     * 与品类当前那份不等（下一条用例钉它）。这一条钉的是<b>除这两条之外都不触发</b>
      *
      * <p>为什么窄是对的：工厂拿的 {@code demandedCodes} 与闸 B 那一道拿的是<b>同一次装载</b>的
-     * 同一批规则，所以工厂出的字节按构造就过得了这一道 —— 重发一次，下次启动判据即为假。
-     * 而<b>别的</b>阻断项（品类 {@code param_schema} 漂了、章节树升级了）重发一份工厂字节
-     * 同样过不了，那要去品类页面上改；把判据放宽的话，一个真问题会变成
-     * 每次启动都重发一次、每次都失败、每次都白上传一份 docx 的一行噪音
+     * 同一批规则，所以工厂出的字节按构造就过得了第 ① 条 —— 重发一次，下次启动判据即为假。
+     * 而<b>别的</b>阻断项（品类 {@code param_schema} 漂了、映射里少绑了必填字段）
+     * 重发一份工厂字节同样过不了，那要去品类页面或映射上改；把判据放宽的话，
+     * 一个真问题会变成每次启动都重发一次、每次都失败、每次都白上传一份 docx 的一行噪音
      * （{@code FileApi} 没有删除方法，那份字节收不回来）。
+     *
+     * <p>⚠️ 本条注释此前把「章节树升级了」也列进「重发修不了」那一类，<b>那是错的</b>：
+     * 工厂是从<b>当前</b>树生成字节的，所以树升级恰好是重发<b>能</b>修的那一类，
+     * 它现在是第 ② 条判据。
      */
     @Test
-    @DisplayName("判据只看规则要的那一节：别的阻断项不触发重发")
+    @DisplayName("判据只有两条：别的阻断项不触发重发")
     void 别的阻断项不触发重发() {
         stubCategory();
         stubRunnableRules(sectionBlockRule("R90", "sections.S07_1.textLen > 0"));
@@ -1039,6 +1067,127 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
         verify(templateMapper, never()).deleteById(anyLong());
         verify(fileApi, never()).uploadFile(any(), anyString(), anyString(), anyString(),
                 anyString());
+    }
+
+    /**
+     * 🔴 第 ② 条判据：章节树升了版本，那份旧树生成的模板字节里就<b>没有</b>新长出来的章节
+     *
+     * <p>为什么必须有这一条：runner 的幂等键是<b>（品类, 交付物类型）</b>，<b>不含</b>版本号
+     * （{@code findPlatformPreset} 就按这两样找）。于是 2.0 的树落地之后，
+     * 那份按 1.0 生成的平台模板会被一路静默跳过 —— 无异常、无日志、闸 B 三查全绿，
+     * 前端只看到旧版；而 §11.17.4「复制公共模板再改」这条被 V5 标成
+     * 🔴「要做得最顺」的路径第一步就是坏的：机构复制到的是一份少五章的 Word，
+     * 而那五章（估价原则 / 致委托人函 / 市场背景 / 最高最佳利用 / 估价师声明）
+     * 全是<b>法定记载事项</b>，缺它们的报告不能交付。
+     *
+     * <p>🔴 这一条钉的是<b>两侧</b>：① 版本不等就重发；② 重发那两次的 {@code updateById}
+     * 带的都是<b>当前</b>版本号（{@code remap} 一次、{@code doPublish} 一次，
+     * 后者才决定库里最终那一行）。少了 ②，判据恒真 → <b>每次启动都重发一版</b>。
+     * 而「版本相等就不重发」那一侧由 {@code 平台公共模板已存在就跳过} 与
+     * {@code 别的阻断项不触发重发} 钉着（那两个夹具的版本号就是当前版本）。
+     * 三条合起来才排除了「判据写反」与「忘了回写」两种错法 ——
+     * 只钉 ① 的话，把 {@code !Objects.equals} 写成 {@code Objects.equals} 也是绿的。
+     */
+    @Test
+    @DisplayName("章节树升了版本：平台公共模板重发一版，并把新版本号写回行上")
+    void 章节树升了版本就重发一版() throws Exception {
+        stubCategory();
+        stubFileLookup();
+        stubUpload();
+        stubVersionInsert();
+        stubTransaction();
+        // 🔴 规则要的 S07-1 在下面那份映射里【有】位置（comparable_cases 是 S07-1 声明的键），
+        //    所以第 ① 条判据为假 —— 这一条用例只有版本那一条在触发，红的时候不用猜是哪一条。
+        //    ⚠️ 别图省事用 resultMapping()：它只绑 total_price / base_date，
+        //    S07-1 没有位置 ⟹ 第 ① 条也为真 ⟹ 把版本那一项从判据里删掉这条用例照样绿
+        stubRunnableRules(sectionBlockRule("R90", "sections.S07_1.textLen > 0"));
+        QlzgFieldMapping upToDateMapping = mapping(bound("total_price"), bound("base_date"),
+                bound("comparable_cases"));
+
+        QlzgPlatformTemplateFactory.Preset result = QlzgPlatformTemplateFactory
+                .buildAll(paramSchema(), sectionSchema(), Set.of("S07-1")).stream()
+                .filter(preset -> preset.reportType() == QlzgReportTypeEnum.RESULT)
+                .findFirst().orElseThrow();
+        stubStoredBytes(result.docx());
+
+        // 🔴 只有结果报告那一行是【上一棵树】生成的：两行都漂的话就分不清重发的是哪一份
+        QlzgTemplateDO drifted = platformRow(PLATFORM_RESULT_ID, QlzgReportTypeEnum.RESULT,
+                upToDateMapping);
+        drifted.setSectionSchemaVersion(OLDER_SECTION_SCHEMA_VERSION);
+        when(templateMapper.selectVisibleListByCategory(QlzgTemplateDO.TENANT_ID_PLATFORM,
+                CATEGORY_CODE)).thenReturn(List.of(
+                platformRow(PLATFORM_TECHNICAL_ID, QlzgReportTypeEnum.TECHNICAL,
+                        mapping(bound("comparable_cases"))),
+                drifted));
+        when(templateVersionMapper.selectMaxVersionNo(PLATFORM_RESULT_ID)).thenReturn(1);
+        when(templateVersionMapper.switchCurrent(PLATFORM_RESULT_ID, NEW_VERSION_ID)).thenReturn(1);
+        when(templateVersionMapper.selectCurrentIdByTemplateId(PLATFORM_RESULT_ID))
+                .thenReturn(NEW_VERSION_ID);
+        // 🔴 remap 先把新字节与自动映射写回模板行，doPublish 再从【同一行】读回来。
+        //    桩要把这一次写接到下一次读上，否则发布读到的是旧映射，闸 B 会红在别处
+        AtomicReference<QlzgTemplateDO> remapped = new AtomicReference<>();
+        when(templateMapper.updateById(any(QlzgTemplateDO.class))).thenAnswer(invocation -> {
+            QlzgTemplateDO row = invocation.getArgument(0);
+            if (PLATFORM_RESULT_ID.equals(row.getId())) {
+                remapped.set(row);
+            }
+            return 1;
+        });
+        when(templateMapper.selectVisibleById(QlzgTemplateDO.TENANT_ID_PLATFORM,
+                PLATFORM_RESULT_ID)).thenAnswer(invocation -> {
+            QlzgTemplateDO row = platformRow(PLATFORM_RESULT_ID, QlzgReportTypeEnum.RESULT,
+                    upToDateMapping);
+            row.setFileId(remapped.get().getFileId());
+            row.setFieldMapping(remapped.get().getFieldMapping());
+            return row;
+        });
+
+        List<Long> created = service.generatePlatformPresets(CATEGORY_CODE);
+
+        assertTrue(created.isEmpty(), "重发的是【已有那一行】的新一版，不算新建");
+        verify(templateMapper, never()).insert(any(QlzgTemplateDO.class));
+        // 🔴 也不许走「删掉重建」那一支：那一支的安全前提是 is_published = 0
+        //    ⟹ 没有任何报告引用过它，而这一行 usage_count 可能非零
+        verify(templateMapper, never()).deleteById(anyLong());
+
+        ArgumentCaptor<QlzgTemplateDO> captor = ArgumentCaptor.forClass(QlzgTemplateDO.class);
+        verify(templateMapper, times(2)).updateById(captor.capture());
+        List<QlzgTemplateDO> updates = captor.getAllValues();
+        assertEquals(List.of(PLATFORM_RESULT_ID, PLATFORM_RESULT_ID),
+                updates.stream().map(QlzgTemplateDO::getId).toList(),
+                "技术报告那一行跟得上今天的树，一个字都不许动它");
+        assertEquals(SECTION_SCHEMA_VERSION, updates.get(0).getSectionSchemaVersion(),
+                "🔴 remap 那一次就要回写版本号");
+        assertEquals(SECTION_SCHEMA_VERSION, updates.get(1).getSectionSchemaVersion(),
+                "🔴 这一句就是收敛：库里最终那一行必须记着【当前】版本号，"
+                        + "否则判据恒真、每次启动都重发一版");
+
+        QlzgTemplateVersionDO version = capturedVersion();
+        assertEquals(PLATFORM_RESULT_ID, version.getTemplateId());
+        assertEquals(2, version.getVersionNo(), "旧版是第 1 版，重发递增而不是覆盖");
+        assertEquals(SECTION_SCHEMA_VERSION, version.getSectionSchemaVersion(),
+                "新版本行记的是它按哪一棵树生成的");
+        // 🔴 变更说明要说清是【版本漂移】触发的：这一版没有人操作，
+        //    三年后回看版本历史的人只有这一句可读，而两条判据要去改的地方完全不同
+        assertNotNull(version.getChangeNote());
+        assertTrue(version.getChangeNote().contains(OLDER_SECTION_SCHEMA_VERSION),
+                "变更说明要点名旧版本号，否则读的人不知道漂的是哪一次升级");
+        assertTrue(version.getChangeNote().contains(SECTION_SCHEMA_VERSION));
+    }
+
+    /**
+     * 夹具卫生：版本号常量与 {@code SECTION_SCHEMA_JSON} 里那一行必须逐字相同
+     *
+     * <p>文本块不能插值，所以两处各写一份。漂开的后果<b>不静默但很难认</b>：
+     * {@code platformRow} 用这个常量当「这一行跟得上今天的树」，常量一旦落后，
+     * 重发判据的版本那一条就对<b>每一个</b>夹具恒真，
+     * 于是「已存在就跳过」「别的阻断项不触发重发」整组用例红在一起 ——
+     * 红的地方离真因（一个夹具常量）很远，排查方向会整个跑到判据上去
+     */
+    @Test
+    @DisplayName("夹具的版本号常量与 JSON 里那一行相同")
+    void 夹具的版本号常量与JSON里那一行相同() {
+        assertEquals(SECTION_SCHEMA_VERSION, sectionSchema().schemaVersion());
     }
 
     /**
@@ -1142,8 +1291,9 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
 
     /**
      * @param mapping 这一行<b>已发布的</b>映射。🔴 平台模板不可改，所以这一列至今仍是
-     *                发布那一刻的答案 —— {@code republishPresetWhenItFailsGateB} 判的就是它，
-     *                判据是「规则要读的那一节在这一列里有没有位置」，不读对象存储里的字节
+     *                发布那一刻的答案 —— {@code republishPresetWhenItLagsBehindTheCategory}
+     *                判的就是它，判据是「规则要读的那一节在这一列里有没有位置」，
+     *                不读对象存储里的字节
      */
     private static QlzgTemplateDO platformRow(Long id, QlzgReportTypeEnum reportType,
                                               QlzgFieldMapping mapping) {
@@ -1159,6 +1309,13 @@ class QlzgTemplateDesignServiceImplTest extends BaseMockitoUnitTest {
         row.setCurrentVersionId(900L + id);
         row.setUsageCount(0);
         row.setFieldMapping(mapping == null ? null : mapping.toMap());
+        // 🔴 版本号一律给上，因为生产上它<b>从来不是 NULL</b>：
+        //    createAndPublishPreset 建行时就写了 presetSectionVersion(category)，
+        //    重发那条路上 remap 又把它刷成当前版本。
+        //    夹具留 NULL 的话，重发判据的「树版本漂了」那一条会对每一行恒真，
+        //    于是「已存在就跳过」那一组用例红在一起，而红的地方离真因很远。
+        //    要钉版本漂移的用例自己把它改成别的值（见 章节树升了版本就重发一版）
+        row.setSectionSchemaVersion(SECTION_SCHEMA_VERSION);
         return row;
     }
 

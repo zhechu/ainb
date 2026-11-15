@@ -5,7 +5,11 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 测算路径上的<b>数值纪律</b>与<b>结果指纹</b> —— §11.4.2 四条硬约束的落地点
@@ -47,10 +51,21 @@ public final class QlzgCalcNumbers {
     /**
      * 🔴 测算引擎版本号，落 {@code qlzg_calculation.engine_version}（{@code varchar(32) NOT NULL}）
      *
-     * <p>升版规则见类注释。当前的 {@code 1.0.0} 是 I3-c 的首版：
-     * 四个 MVP 方法（比较法 / 收益法 / 成本法 / 假设开发法）+ 四个 MVP 算子。
+     * <p>升版规则见类注释。
+     *
+     * <p>{@code 1.1.0}（因素级修正）：比较法从「一套全局修正系数套给所有案例」改成
+     * 「每个案例一套」，逐案系数由 {@code qlzg_case_adjustment} 的 53 项因素明细聚合而来
+     * （类别合计 {@code C_k = Σc_f − (n_k − 1) × 100}，修正系数 {@code 100 ÷ C_k}），
+     * 并给 {@link FrozenParam} 开了 {@code jsonValue} 这一维、扩了
+     * {@link FrozenParam#canonicalValue()} 让它进指纹。
+     * 🔴 前一项<b>改了算式</b>，所以按类注释的纪律必须升版；
+     * 后一项在 {@code jsonValue} 为空时逐字节不变，本身不要求升版 ——
+     * 但两者是同一次改动，一起升。
+     *
+     * <p>{@code 1.0.0} 是 I3-c 的首版：四个 MVP 方法
+     * （比较法 / 收益法 / 成本法 / 假设开发法）+ 四个 MVP 算子。
      */
-    public static final String ENGINE_VERSION = "1.0.0";
+    public static final String ENGINE_VERSION = "1.1.0";
 
     /**
      * 中间步骤的精度。🔴 <b>不是</b> 2，理由见类注释与 {@code QlzgCalculationDO}
@@ -125,6 +140,65 @@ public final class QlzgCalcNumbers {
      */
     public static String plain(BigDecimal value) {
         return value == null ? null : value.toPlainString();
+    }
+
+    /**
+     * 🔴 逐案系数（{@code sort → 系数}）的<b>规范文本形式</b>，供指纹与归档共用
+     *
+     * <p>形如 {@code {1:0.97087379,2:0.99009901,3:1.03112245}}。
+     *
+     * <h3>为什么它自己排序，而不是要求装配方排好</h3>
+     * 库里 {@code qlzg_param_snapshot.frozen_value_json} 是 MySQL 的 {@code json} 列，
+     * 它按「键长度、再按字节」重排<b>对象</b>的键（{@code QlzgParamSnapshotDO} 的注释：
+     * 「顺序有意义的复合值要存数组」），于是名次 3 / 10 / 2 读回来是 2 / 3 / 10。
+     * 而指纹比的是<b>文本</b>，键序不同则文本不同 ——
+     * 若把「排好序」当成装配方的义务，那么漏排的表现是
+     * 「同一份口径两次跑出两个指纹」，排查方向会跑到引擎的随机性上去。
+     * 🔴 收在这里之后，规范文本只有<b>一个</b>来源：
+     * {@link FrozenParam#canonicalValue()} 与 {@code buildInputSnapshot} 走的是同一个方法，
+     * 所以「指纹算的」与「档案里存的」不可能分叉。
+     *
+     * <p>🔴 {@code null} 与<b>空 Map</b> 一律返回 {@code null}（不是 {@code "{}"}）：
+     * 这两者在算式上是同一件事（没有逐案系数），
+     * 而 {@link FrozenParam#canonicalValue()} 靠这一点保证
+     * 「没有逐案系数时逐字节等于加这一维之前」—— 存量档案的指纹不能漂。
+     *
+     * <p>⚠️ 刻意<b>不</b>用 JSON 库序列化：那会引入键的引号策略、转义策略与
+     * 「数字要不要保留尾随零」这三个各自可变的决定，
+     * 而这里要的只是一段确定的文本。数值一律走 {@link #plain(BigDecimal)}，
+     * 所以 {@code 0.06} 与 {@code 0.0600} 的文本不同 —— 与 {@link #plain} 同一条口径。
+     *
+     * @param value {@code sort → 系数}；键为 {@code null} 的项跳过（名次未知，无从排序）
+     * @return 规范文本；入参为 {@code null} 或空时返回 {@code null}
+     */
+    public static String canonicalJson(Map<Integer, BigDecimal> value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        List<Integer> sorts = new ArrayList<>(value.size());
+        for (Integer sort : value.keySet()) {
+            if (sort != null) {
+                sorts.add(sort);
+            }
+        }
+        if (sorts.isEmpty()) {
+            return null;
+        }
+        sorts.sort(Comparator.naturalOrder());
+        StringBuilder sb = new StringBuilder(sorts.size() * 16 + 2);
+        sb.append('{');
+        boolean first = true;
+        for (Integer sort : sorts) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            // 🔴 值为 null 时 plain 返回 null，append 出字面量 "null"：
+            //    确定性不变，且在归档文本里【看得见】—— 装配方本该跳过 null 值，
+            //    静默跳过会让「漏了一个案例的系数」变成「少一项」，两处都对不上
+            sb.append(sort.intValue()).append(':').append(plain(value.get(sort)));
+        }
+        return sb.append('}').toString();
     }
 
     /**

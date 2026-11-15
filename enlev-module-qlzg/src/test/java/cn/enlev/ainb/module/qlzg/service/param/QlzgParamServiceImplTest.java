@@ -13,6 +13,7 @@ import cn.enlev.ainb.module.qlzg.dal.dataobject.subject.QlzgSubjectDO;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamSnapshotMapper;
 import cn.enlev.ainb.module.qlzg.enums.QlzgParamScopeEnum;
+import cn.enlev.ainb.module.qlzg.enums.QlzgParamSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgCategoryService;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgParamSchemaItem;
 import cn.enlev.ainb.module.qlzg.service.project.QlzgProjectService;
@@ -336,17 +337,39 @@ public class QlzgParamServiceImplTest extends BaseMockitoUnitTest {
         }
 
         @Test
-        @DisplayName("🔴 未知来源类型被拒，且报错里把五个合法取值列出来")
+        @DisplayName("🔴 未知来源类型被拒，且报错里把五个【可配】取值列出来")
         void anUnknownSourceTypeIsRejected() {
             QlzgParamSaveReqVO reqVO = saveReqVO();
             reqVO.setSourceType("GOVERMENT");
 
+            // 🔴 文案是「五个可配取值」而不是「五个取值」：枚举里有第六个
+            //    FACTOR_DERIVED，而它刻意不在这里列出来 —— 它是算出来的数，
+            //    不是「依据来自哪一层权威」。列进去等于邀请人往参数库里配它（见下一条）
             assertBadRequest(() -> paramService.createParam(reqVO),
-                    "来源类型「GOVERMENT」不是五个取值之一"
+                    "来源类型「GOVERMENT」不是五个可配取值之一"
                             + "（STANDARD / GOVERNMENT / EXPERT_GUIDE / ORG_INTERNAL / MARKET）");
             // 🔴 拼错的来源类型【不会】落成一个未知字符串：那样 R36 读它时
             //    既不等于 EXPERT_GUIDE 也不为空，于是「有来源类型 = 有依据」照样判过，
             //    而溯源面板上那一格是空白
+            verifyNoInteractions(paramMapper);
+        }
+
+        @Test
+        @DisplayName("🔴 FACTOR_DERIVED 是派生值，参数库里配它会被拒 —— 否则测算时报的是「缺系数」")
+        void aFactorDerivedSourceTypeCannotBeConfiguredInTheParamLibrary() {
+            QlzgParamSaveReqVO reqVO = saveReqVO();
+            reqVO.setSourceType(QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType());
+
+            assertBadRequest(() -> paramService.createParam(reqVO),
+                    "来源类型「FACTOR_DERIVED」是由因素明细聚合派生的，"
+                            + "只能在测算冻结时由系统写出，参数库里不可配置");
+            // 🔴 这道守卫拦的是【误诊链】，不是数据完整性：配进去的行完全合法、
+            //    插入成功、界面上也看得见，而 freezeOne 的
+            //    setSourceType(param.getSourceType()) 会把它照抄进快照 →
+            //    MarketComparisonMethod 于是认定「这个键有逐案系数」，
+            //    而 qlzg_case_adjustment 一行也没有 → 每次测算都抛
+            //    CALCULATION_CASE_COEFFICIENT_MISSING，报错指向「缺系数」、真因是「配了个派生值」。
+            //    前端下拉框不列它只是提示，脚本 / 移动端 / 直接调接口都能提交上来
             verifyNoInteractions(paramMapper);
         }
 

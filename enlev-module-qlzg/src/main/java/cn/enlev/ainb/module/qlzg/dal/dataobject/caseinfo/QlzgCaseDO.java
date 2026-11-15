@@ -273,6 +273,89 @@ public class QlzgCaseDO extends TenantBaseDO {
      */
     private String structure;
 
+    // ==================== 可比实例主要情况表要的 8 个描述列（脚本 45 补的） ====================
+
+    /**
+     * 户型，如「3室2厅1厨2卫」
+     *
+     * <h3>🔴 这一列与紧随其后的 7 列是<b>报告「可比实例主要情况表」的行</b>，不是修正因子</h3>
+     * {@code QlzgReportTableColumns.CASE_MAIN_ROWS} 有 22 行，而本类此前只有 13 列喂得上，
+     * 剩下 9 行里「信息来源」可以由 {@link #sourceId} → {@code qlzg_case_source.source_name}
+     * 解析，另外 8 行<b>一个数据源都没有</b> —— 纸上就是 8 个 {@code 【缺值】}，
+     * 而 R55（{@code report.markMissingCount == 0}，BLOCK）会因此拦下每一份报告的定稿。
+     *
+     * <h3>🔴 为什么是<b>加列</b>，不是塞进 {@link #attrs}</h3>
+     * {@link #attrs} 的类注释是本仓最重的禁令：「一份没有事实源的 JSON 一旦被规则读，
+     * 就再也没有人能说清『这个键合法吗』」。报告表格读的正是它，
+     * 于是「键名改了一个字母」的失效形状是<b>那一格静默印 {@code 【缺值】}</b>，
+     * 而列名写错是<b>编译不过</b>。
+     *
+     * <h3>🔴 为什么不是读 {@code qlzg_case_adjustment.case_value}</h3>
+     * 那里确实存着每个案例在每个可比维度上的取值，但有两条对不上：
+     * ① 「交易方式 / 付款方式 / 融资条件 / 交易税费负担 / 交易目的」<b>五行</b>
+     *    在因素体系里只对应<b>一项</b>（{@code factor_transaction_situation} 交易情况），
+     *    读它等于把同一段话印五行；
+     * ② 明细行是<b>按标的</b>存的（{@code subject_id}），同一条案例被两个项目选用时
+     *    会有两套 {@code case_value}，而「这条案例当初是怎么成交的」是案例自己的事实，
+     *    不该随项目变。
+     *
+     * <p>⚠️ 8 列一律<b>可空</b>：真实案例库里这几项经常查不到（尤其拍卖成交的），
+     * 强制必填的结果是评估师编一个「常规融资」填进去，那比 {@code 【缺值】} 更坏 ——
+     * {@code 【缺值】} 会被 R55 拦下，编出来的值会一路印进交付给客户的报告。
+     */
+    private String houseLayout;
+
+    /**
+     * 建筑类型，如「住宅」/「多层住宅」/「高层住宅」
+     *
+     * <p>⚠️ 与 {@link #purpose}（用途）<b>不是一回事</b>，尽管参照件里两行都写「住宅」：
+     * 用途是登记口径（住宅 / 商业 / 办公 / 工业），建筑类型是形态口径
+     * （多层 / 高层 / 别墅 / 公寓）。两行同值是巧合，不是冗余
+     */
+    private String buildingType;
+
+    /**
+     * 权属情况，如「完全产权，权属明确」
+     *
+     * <p>🔴 与 {@link #rightType}（权利性质：出让 / 划拨 / 集体）<b>不是一回事</b>：
+     * 那一列是召回第 5 层的<b>硬过滤</b>字段，取值集合由登记口径定死；
+     * 这一列是纸上的<b>一句描述</b>，含「有没有共有人、有没有查封」这类判断
+     */
+    private String ownershipCondition;
+
+    /**
+     * 交易方式，如「中介处协商买卖」/「拍卖」/「协议转让」
+     */
+    private String transactionMode;
+
+    /**
+     * 付款方式，如「一次性付款」/「贷款」/「分期」
+     *
+     * <p>🔴 它与 {@link #realPriceRestored}（还原后的真实成交价）是<b>配套</b>的：
+     * 分期付款与一次性付款的成交价不可直接比，要做还原。
+     * 所以这一列空着而 {@code realPriceRestored} 非空时，还原就没有依据可查 ——
+     * 那种形状今天不报错（{@code restoreReason} 只管「为什么还原」，不管「按什么口径还原」）
+     */
+    private String paymentMode;
+
+    /**
+     * 融资条件，如「常规融资」/「卖方贴息」/「无融资」
+     */
+    private String financingCondition;
+
+    /**
+     * 交易税费负担，如「各自承担」/「买方承担全部税费」
+     *
+     * <p>🔴 这一列是「成交价可不可直接比」的判据之一：买方承担全部税费的成交价
+     * 含税，与「各自承担」的不含税价差着几个点，而差值<b>不会</b>出现在任何一处告警里
+     */
+    private String taxBurden;
+
+    /**
+     * 交易目的，如「无急买急卖情况」/「债务人急于变现」
+     */
+    private String transactionPurpose;
+
     /**
      * 🔴 原始来源直链，<b>可空</b>（手动录入常无 URL）；非空时前端给直达链接
      *

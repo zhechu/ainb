@@ -122,6 +122,119 @@ public final class QlzgRuleExprParams {
     }
 
     /**
+     * 从参数里取一张<b>互斥选项组</b>表：数组的数组，每组<b>至少两项</b>
+     *
+     * <p>R54 用它判「一组互斥的措辞里，报告要么一个都没选、要么选了两个」。
+     * 种子值是参照件里真实并存过的那两组（{@code ["已设立抵押","未设立抵押"]}、
+     * {@code ["记载建成年份","未记载建成年份"]}），机构可以加自己的组。
+     *
+     * <p>🔴 与 {@link #phrases} 同一条纪律：缺键、不是数组、数组为空、
+     * 某一项不是数组、某一组不足两项 —— <b>五种都抛</b>，绝不回落。
+     * 回落成空组表让 R54 恒判「一个矛盾都没有」，而它的名字在复核工作台上
+     * 仍然写着「互斥选项必须择一」。<b>恒绿的检查比没有检查更坏</b>：
+     * 没有检查时人会去逐页对照，恒绿的检查让人相信对照过了。
+     *
+     * <p>🔴 「一组不足两项」也要抛，不是宽严问题而是<b>语义</b>问题：
+     * 只有一项的组没有「择一」可言，而它在计数上恒等于「未择一」
+     * （那一项出现了就是「两个都选」，没出现就是「一个都没选」）——
+     * 于是机构在配置页上多打一个逗号，R54 就开始对<b>每一份</b>报告判红，
+     * 而红的那一条 BLOCK 拦住的是定稿。
+     *
+     * <p>⚠️ 组内非字符串项按 {@code String.valueOf} 收下、{@code null} 项跳过，
+     * 理由与 {@link #phrases} 逐字相同（那仍然是一张可用的组表，
+     * 而拒掉它会让一次手滑变成「这个机构的每一份报告都定不了稿」）。
+     * 跳过 {@code null} 之后不足两项的，按上面那条抛。
+     *
+     * @throws IllegalArgumentException 见上；消息里带<b>键名</b>、组下标与实际类型
+     */
+    public static List<List<String>> groups(Map<String, Object> params, String key) {
+        Object value = params.get(key);
+        if (value == null) {
+            throw new IllegalArgumentException("expr_params 缺 " + key
+                    + "：这一列必须给出互斥选项组，缺失时不回落成空组表（会让这项检查恒绿）");
+        }
+        if (!(value instanceof List<?> outer)) {
+            throw new IllegalArgumentException("expr_params." + key + " 必须是「数组的数组」，实际是 "
+                    + describe(value));
+        }
+        if (outer.isEmpty()) {
+            throw new IllegalArgumentException("expr_params." + key + " 是空数组："
+                    + "空组表会让这项检查恒判「没有矛盾」，而规则名仍写着「互斥选项必须择一」。"
+                    + "要么给出至少一组，要么这条规则本来就不该引用它");
+        }
+        List<List<String>> out = new ArrayList<>(outer.size());
+        for (int i = 0; i < outer.size(); i++) {
+            Object item = outer.get(i);
+            if (!(item instanceof List<?> inner)) {
+                throw new IllegalArgumentException("expr_params." + key + "[" + i
+                        + "] 必须是字符串数组（一组互斥选项），实际是 " + describe(item));
+            }
+            List<String> group = new ArrayList<>(inner.size());
+            for (Object option : inner) {
+                if (option != null) {
+                    group.add(String.valueOf(option));
+                }
+            }
+            if (group.size() < 2) {
+                throw new IllegalArgumentException("expr_params." + key + "[" + i
+                        + "] 只有 " + group.size() + " 项：一项的组没有「择一」可言，"
+                        + "而它在计数上恒等于违规，会让这条规则对每一份报告都判红");
+            }
+            out.add(List.copyOf(group));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 从参数里取一个<b>闭区间内的整数</b>
+     *
+     * <p>R53 的 {@code scaleYuanWan}（总价换算到万元后保留几位小数）走这一条。
+     *
+     * <p>🔴 与 {@link #phrases} / {@link #groups} 同一条纪律：缺键、不是数、不是整数、
+     * 出界 —— <b>四种都抛</b>，绝不回落成一个默认值。回落的具体坏法是<b>可算出来的</b>：
+     * {@code scaleYuanWan} 缺省成 {@code 0} 的话，参照件里那两个互相矛盾的总价
+     * （技术报告 <b>135.61 万</b>、测算表 <b>135.55 万</b>）换算之后<b>都是 136</b> ——
+     * R53 是一条 BLOCK，它会从此对每一份报告判绿，而复核工作台上它的名字
+     * 仍然写着「总价取整口径一致」。
+     *
+     * <p>🔴 <b>上界同样是判据的一部分，不是防溢出</b>：{@code qlzg_calc_result.final_value}
+     * 是 {@code decimal(24,2)}（元、两位），除以 10000 之后最多 6 位小数，
+     * 三个来源都是这个精度。配一个 7 位的 scale <b>不会</b>多比出任何东西，
+     * 而配置页上那个 7 会让技术负责人以为这条规则判到了「元的千万分之一」——
+     * 一个说不清自己判了什么的阈值，比一个粗糙的阈值更容易被信任。
+     *
+     * @param key 参数名（不带 {@code p.} 前缀）
+     * @param min 允许的最小值，含
+     * @param max 允许的最大值，含
+     * @throws IllegalArgumentException 见上；消息里带<b>键名</b>、实际值与允许区间
+     */
+    public static int integer(Map<String, Object> params, String key, int min, int max) {
+        Object value = params.get(key);
+        if (value == null) {
+            throw new IllegalArgumentException("expr_params 缺 " + key
+                    + "：这一列必须给出一个 " + min + "–" + max + " 的整数，"
+                    + "缺失时不回落成默认值（默认值会让这条规则的判定面没人说得清）");
+        }
+        if (!(value instanceof Number number)) {
+            throw new IllegalArgumentException("expr_params." + key + " 必须是 " + min + "–" + max
+                    + " 的整数，实际是 " + describe(value));
+        }
+        BigDecimal decimal = new BigDecimal(number.toString());
+        int out;
+        try {
+            out = decimal.intValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("expr_params." + key + " 必须是 " + min + "–" + max
+                    + " 的整数，实际是 " + number + "（带小数或超出 int 范围）");
+        }
+        if (out < min || out > max) {
+            throw new IllegalArgumentException("expr_params." + key + " = " + out
+                    + " 超出允许区间 [" + min + ", " + max + "]");
+        }
+        return out;
+    }
+
+    /**
      * 一个参数值的可读描述 —— 报错信息里用，不用于判定
      *
      * <p>🔴 字符串<b>加引号</b>：{@code 实际是 String} 与 {@code 实际是 「30」} 里，

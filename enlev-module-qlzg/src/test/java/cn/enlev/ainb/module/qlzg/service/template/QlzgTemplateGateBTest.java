@@ -68,6 +68,21 @@ class QlzgTemplateGateBTest {
      */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 🔴 {@code city_code} / {@code area_type} 两项带着 {@code report_visible:false}，
+     * 是<b>刻意</b>混在这份夹具里的，别当冗余清掉
+     *
+     * <p>它们是真实品类里那三个「机器读的内部码」的缩影（第三个是 {@code district_code}）。
+     * 下面 {@link #必填集按交付物类型分派()} 与 {@link #反向缺必填字段()} 的期望清单
+     * <b>一个字都没为它们改</b> —— 那正是这两条用例现在多出来的一半价值：
+     * 谁把 {@code requiredFieldsFor} 里那句 {@code hiddenFromReport()} 删掉，
+     * <b>三条</b>既有用例立刻红（实测：{@code 必填集按交付物类型分派}、
+     * {@code 反向缺必填字段}、{@code 三道汇成一个结论}），而不只是新加的那一条。
+     * 🔴 原来这里写的是「两条」，是<b>数出来的</b>而不是<b>跑出来的</b> ——
+     * 漏掉的那条 {@code 三道汇成一个结论} 恰好是报错文案最像生产故障的一条
+     * （「品类必填字段「城市」（city_code）在模板里没有位置」）。
+     * 📌 纪律：这类「删掉就会红 N 条」的数，一律以变异验证的实测为准，别凭夹具推断。
+     */
     private static final String PARAM_SCHEMA_JSON = """
             [
               {"key":"building_area","label":"建筑面积","type":"DECIMAL","scope":"SUBJECT_ATTR",
@@ -76,6 +91,10 @@ class QlzgTemplateGateBTest {
               {"key":"built_year","label":"建成年份","type":"INT","scope":"SUBJECT_ATTR","required":true},
               {"key":"usage","label":"规划用途","type":"ENUM","scope":"SUBJECT_ATTR","required":true,
                "options":["住宅","商业"]},
+              {"key":"city_code","label":"城市","type":"STRING","scope":"SUBJECT_ATTR",
+               "required":true,"indexed":true,"report_visible":false},
+              {"key":"area_type","label":"面积口径","type":"ENUM","scope":"SUBJECT_ATTR",
+               "required":true,"options":["建筑面积","套内面积"],"report_visible":false},
               {"key":"land_area","label":"土地面积","type":"DECIMAL","scope":"SUBJECT_ATTR",
                "required":false,"unit":"㎡","scale":2},
               {"key":"total_price","label":"评估总价","type":"DECIMAL","scope":"REPORT_FIELD",
@@ -391,6 +410,73 @@ class QlzgTemplateGateBTest {
         assertTrue(QlzgTemplateGateB.requiredFieldsFor(QlzgReportTypeEnum.TECHNICAL, null).isEmpty());
         assertTrue(QlzgTemplateGateB.requiredFieldsFor(QlzgReportTypeEnum.TECHNICAL, List.of())
                 .isEmpty());
+    }
+
+    /**
+     * 🔴 {@code report_visible=false} 的内部码<b>不产生必填位</b>，而必填校验一点没松
+     *
+     * <p>钉的是「两条自动路径都堵住了」：闸 B ② 的反向检查，与工厂的补位节 S99 ——
+     * 后者收的正是 {@code requiredFieldsFor} 的差集，所以两个消费方共用这一个判据。
+     * 只堵一半的后果都是<b>静默</b>的：只堵闸 B，S99 会把这几个键捞回去，
+     * 纸上多出一章「其他必要信息」、内容还是「城市：510100」那几行；
+     * 只堵工厂，闸 B 报「模板缺 3 个字段」，平台自己出的预置模板永远发布不出去。
+     *
+     * <p>🔴 而 {@code mustBePresent()} 必须<b>照旧为真</b> —— 这是脚本 35 纪律 5 的禁令：
+     * 拿「把 {@code required} 改成 false」去解决一个呈现问题，会让标的属性校验一起松掉，
+     * 表现是「没填辖区码也能存」，然后召回静默返回 0 条、参数确认页查不到参数。
+     *
+     * <h3>🔴 两次变异验证（各自单独 {@code cp .bak}，{@code mv} 还原后 {@code touch}，无残留）</h3>
+     * <ul>
+     * <li><b>N</b>：把闸 B 里那句 {@code if (item.hiddenFromReport())} 改成
+     *     {@code if (false && …)}（= 守卫不存在）⇒ 本类<b>红 4 条</b>：本条 +
+     *     {@code 必填集按交付物类型分派} + {@code 反向缺必填字段} + {@code 三道汇成一个结论}。
+     *     🔴 后三条是<b>既有</b>用例 —— 夹具里那两项的期望清单<b>刻意没有跟着改</b>
+     *     （见 {@code PARAM_SCHEMA_JSON} 的注释），所以它们成了绊线：删掉守卫会同时
+     *     炸掉三条本来就有的断言，而不只是新加的这一条。其中 {@code 三道汇成一个结论}
+     *     的报错文案正是生产上那句话的原样：「品类必填字段「城市」（city_code）在模板里没有位置」。
+     *     ⚠️ 同一次运行里 {@code QlzgParamSchemaItemTest} 12 条<b>全绿</b>（它钉的是
+     *     {@code hiddenFromReport()} 自己的语义，不是消费方）、
+     *     {@code QlzgPlatformTemplateFactoryTest} 20 条<b>全绿</b> —— 后者对 N 是<b>聋的</b>，
+     *     因为它的夹具当时一项 {@code report_visible} 都没声明。已给它的夹具补一项
+     *     {@code city_code} 并在补位节那条用例末尾加了一条产物级断言（<b>变异 N2</b>：
+     *     同一个改动重跑 ⇒ 工厂类<b>只红那一条</b>）。于是「S99 不会把内部码捞回去」
+     *     这半边现在有<b>产物字节</b>作证据，而不只是「两个消费方共用一个方法」这个读代码的结论。</li>
+     * <li><b>O</b>：把 {@code hiddenFromReport()} 的判据从 {@code Boolean.FALSE.equals(reportVisible)}
+     *     改成 {@code !Boolean.TRUE.equals(reportVisible)}（= 缺键也算不上纸）⇒ <b>红 8 条</b>，
+     *     横跨三个类（本类 4 + {@code QlzgParamSchemaItemTest} 1 + 工厂 3）。
+     *     波及面比 N 大，因为夹具里<b>绝大多数</b>项都没声明这个键，
+     *     方向一反它们就全部变成「不上纸」⇒ 必填集空掉、补位节空掉。
+     *     钉住的是「缺键 = <b>上纸</b>」这个刻意选的安全方向：忘了标的后果是纸上多印一行
+     *     （读者一眼看得见），而不是正文静默少一段（本仓的形状）。</li>
+     * </ul>
+     */
+    @Test
+    @DisplayName("内部码不产生必填位，而必填校验一点没松——report_visible 的全部语义")
+    void 内部码不产生必填位() {
+        List<QlzgParamSchemaItem> paramSchema = paramSchema();
+        List<String> technical = keys(
+                QlzgTemplateGateB.requiredFieldsFor(QlzgReportTypeEnum.TECHNICAL, paramSchema));
+
+        for (String key : List.of("city_code", "area_type")) {
+            QlzgParamSchemaItem item = paramSchema.stream()
+                    .filter(it -> key.equals(it.getKey()))
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(item.mustBePresent(),
+                    "🔴 前置条件：它照旧必填。拿「改成选填」去解决呈现问题会连带松掉标的属性校验");
+            assertTrue(item.hiddenFromReport(),
+                    "库里写的是 \"report_visible\": false（snake_case），@JsonAlias 没认出来就是 null");
+            assertFalse(technical.contains(key),
+                    key + " 不该产生必填位 —— 纸上会印出「" + item.getLabel()
+                            + "：510100」这样一行只有机器读得懂的编号，而参照件里没有这样的独立行");
+        }
+
+        // 🔴 拿【没标】的同类项做对照：一样是 required 的 SUBJECT_ATTR，它照旧要位置。
+        //    少了这一句，「跳过全部 SUBJECT_ATTR」那种按 scope 放宽的改法也是绿的 ——
+        //    而那会一并放走建筑面积：机构自建模板可以整个不装它而照样发布，
+        //    纸上不出现【缺值】，R55 也就无从拦起
+        assertTrue(technical.contains("building_area"),
+                "没标 report_visible 的必填标的属性照旧要位置 —— 放宽是【逐项】的，不是按 scope 的");
     }
 
     @Test

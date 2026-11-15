@@ -58,6 +58,15 @@ import java.util.zip.ZipInputStream;
  * （{@code <w:b w:val="off"/>} 这类显式关闭会在新 run 上丢失）与不修的理由。
  * 那另一半在这里只做到「不静默」：见 {@link #styleLossRisk(byte[])}。
  *
+ * <h3>🔴 渲完还要把「一个段落里的多行」断成多个段落</h3>
+ * 话术 {@code content} 里的 {@code \n} 被 poi-tl 渲成同一个段落里的 {@code <w:cr/>}，
+ * 而 {@code w:ind/@w:firstLine} 只缩进段落的<b>第一行</b> ——
+ * 于是每段正文都排了两字首行缩进的模板，一段六行的话术在纸上是「第一行缩进、后五行齐左」。
+ * 交给 {@link QlzgDocxParagraphSplitter}：它把这样的段落断成真段落，
+ * 每一段各自拿到<b>模板自己</b>排的那个缩进（平台模板与机构自带模板各按各排的走，不分叉）。
+ * 🔴 这一步必须排在摘下划线<b>之后</b>：断段会搬动 run，
+ * 搬完之后 {@code XWPFParagraph} 缓存的 runs 清单与 XML 不再一致。
+ *
  * @author 走进新时代
  */
 @Slf4j
@@ -136,6 +145,13 @@ public final class QlzgDocxRenderer {
             }
             if (styleLoss != null) {
                 log.warn("[render][{}]", styleLoss);
+            }
+            // 🔴 断段排在摘下划线【之后】：QlzgDocxParagraphSplitter 会搬动 run，
+            // 搬完之后 XWPFParagraph 缓存的那份 runs 清单与底下的 XML 不再一致，
+            // 在它之后再用 getRuns() 走一遍就会看到旧形状。次序写在它的类注释里
+            int split = QlzgDocxParagraphSplitter.splitIndentedParagraphs(template.getXWPFDocument());
+            if (split > 0) {
+                log.debug("[render][{} 段多行话术已断成真段落，每一行都拿到模板自己排的首行缩进]", split);
             }
             // 🔴 用 write 而不是 writeAndClose：关闭统一交给下面的 finally，
             // 这样无论 write 抛不抛，close 都恰好发生一次（重复关 OPCPackage 会再抛一次，

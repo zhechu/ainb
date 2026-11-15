@@ -199,17 +199,21 @@ public interface QlzgReportMapper extends BaseMapperX<QlzgReportDO> {
     }
 
     /**
-     * 回填「一次成文对渲染产物的三种测量」—— R10 的两个判据 + 定稿的缺值闸
+     * 回填「一次成文对渲染产物的五种测量」—— R10 的两个判据 + 定稿的缺值闸 + R55 的两个判据
      *
      * <p>🔴 由闸 B（出稿期）算完之后写，<b>不接受前端提交</b>。
-     * 让调用方自己填这三列，等于让他自己决定闸 B、R10 与缺值闸拦不拦。
+     * 让调用方自己填这几列，等于让他自己决定闸 B、R10、缺值闸与 R55 拦不拦。
      *
-     * <p>🔴 三列<b>必须一次 UPDATE 写完</b>，不是三次单列更新：
-     * 它们是同一次成文对<b>同一份渲染产物</b>的三种测量
+     * <p>🔴 五列<b>必须一次 UPDATE 写完</b>，不是五次单列更新：
+     * 它们是同一次成文对<b>同一份渲染产物</b>的五种测量
      * （{@code remaining} 走 poi-tl 语法、{@code scanHits} 走字面量配对、
-     * {@code valueMissing} 走渲染模型自己记下的缺值清单，
+     * {@code valueMissing} 走渲染模型自己记下的缺值清单、
+     * {@code emptyPlaceholderCount} 与 {@code markMissingCount} 走渲染后 docx 的纸上文本，
      * 前两者的差别见 {@link QlzgReportDO#getPlaceholderScanHits()} 的注释，
-     * 第三者与前两者<b>互不相交</b>的理由见 {@link QlzgReportDO#getValueMissingCount()} 的注释）。
+     * 第三者与前两者<b>互不相交</b>的理由见 {@link QlzgReportDO#getValueMissingCount()} 的注释，
+     * 后两者与前三者<b>采样面不同</b>的理由分别见
+     * {@link QlzgReportDO#getEmptyPlaceholderCount()} 与
+     * {@link QlzgReportDO#getMarkMissingCount()} 的注释）。
      * 拆成多次会留下一个窗口：{@code remaining} 已是这一次的 0、
      * {@code scanHits} 还是<b>上一次成文</b>的值。
      * 而 R10 的 expr 是两者的<b>与</b>，于是那一次复核会拿新旧两次成文的结果混合判定 ——
@@ -217,6 +221,8 @@ public interface QlzgReportMapper extends BaseMapperX<QlzgReportDO> {
      * 谁也不会想到它们来自不同的文件。
      * 缺值那一维同理：它比的是「这一份 Word 上有没有印着【缺值】」，
      * 而 {@code compose_stale} 只保证「字段值没在成文之后被改过」，两者不是一回事。
+     * R55 那两维更甚：它数的是<b>纸上</b>的东西，而纸上印的是什么只有那一份 docx 知道，
+     * 混着上一份的数就等于拿别人的报告判这一份的定稿闸。
      *
      * <p>⚠️ 与相邻那几个 {@code updateXxx} 一样是<b>列级</b>更新，不整行 {@code updateById}：
      * {@code qlzg_report.ext_json} 挂着 {@code JacksonTypeHandler}，
@@ -225,8 +231,11 @@ public interface QlzgReportMapper extends BaseMapperX<QlzgReportDO> {
      * <p>📌 原名 {@code updatePlaceholderCounts}，脚本 23 加了第三维之后改名：
      * 「缺值」<b>不是</b>占位符（它刻意不带花括号，正是为了不与占位符混成一个数），
      * 留着旧名会让下一个人以为这一列也被 R10 数着，而 R10 的 expr 里并没有它。
+     * 🔴 脚本 43 又加了第四、第五维，名字<b>刻意没有</b>再改：它已经不含「placeholder」这个词了，
+     * 而 {@code ComposeCounts} 恰好就是「一次成文测出来的几个数」，第五十维也装得下。
      */
-    default int updateComposeCounts(Long reportId, int remaining, int scanHits, int valueMissing) {
+    default int updateComposeCounts(Long reportId, int remaining, int scanHits, int valueMissing,
+                                    int emptyPlaceholderCount, int markMissingCount) {
         if (reportId == null) {
             return 0;
         }
@@ -234,6 +243,8 @@ public interface QlzgReportMapper extends BaseMapperX<QlzgReportDO> {
                 .set(QlzgReportDO::getPlaceholderRemaining, remaining)
                 .set(QlzgReportDO::getPlaceholderScanHits, scanHits)
                 .set(QlzgReportDO::getValueMissingCount, valueMissing)
+                .set(QlzgReportDO::getEmptyPlaceholderCount, emptyPlaceholderCount)
+                .set(QlzgReportDO::getMarkMissingCount, markMissingCount)
                 .eq(QlzgReportDO::getId, reportId));
     }
 
@@ -386,6 +397,36 @@ public interface QlzgReportMapper extends BaseMapperX<QlzgReportDO> {
         LambdaQueryWrapperX<QlzgReportDO> wrapper = new LambdaQueryWrapperX<>();
         wrapper.in(QlzgReportDO::getSubjectId, subjectIds)
                 .eq(QlzgReportDO::getStatus, QlzgReportStatusEnum.FINALIZED.getStatus());
+        wrapper.orderByAsc(QlzgReportDO::getId);
+        wrapper.select(QlzgReportDO::getId);
+        return selectList(wrapper).stream().map(QlzgReportDO::getId).toList();
+    }
+
+    /**
+     * 🔴 一个标的下<b>已经成文过</b>的报告编号（{@code status != DRAFT}，含 {@code VOIDED}）
+     *
+     * <p>与 {@link #selectFinalizedIdsBySubjectIds} 的差别就是判据的松紧，
+     * 而两者<b>刻意并存</b>：那个问「这个标的交付过吗」，这个问
+     * 「这个标的的纸<b>出去过</b>吗」。用错方向的表现是具体的 ——
+     * 拿 FINALIZED 判「因素明细还能不能改」的话，一份已作废的报告
+     * 引用的那批明细会被放开，而作废的报告<b>也是发出去过的纸</b>，
+     * 改了它引用的数据等于让档案里的因素表与当时算的那一批不再相等。
+     *
+     * <p>🔴 判据 {@code status != DRAFT} 与 {@code QlzgFileRetentionChecker} 同源，
+     * 那是本仓「不可逆动作」的统一口径（保留期锁也是这么判的）。
+     *
+     * @param subjectId 标的编号，<b>必填</b>
+     * @return 报告编号，按 id 升序；没有则返回空列表（🔴 不是 {@code null}）
+     */
+    default List<Long> selectComposedIdsBySubjectId(Long subjectId) {
+        if (subjectId == null) {
+            return Collections.emptyList();
+        }
+        // 🔴 同 selectFinalizedIdsBySubjectIds：select / orderByAsc 没有被
+        //    LambdaQueryWrapperX 重写，链式赋值会退成父类型，所以写成独立语句
+        LambdaQueryWrapperX<QlzgReportDO> wrapper = new LambdaQueryWrapperX<>();
+        wrapper.eq(QlzgReportDO::getSubjectId, subjectId)
+                .ne(QlzgReportDO::getStatus, QlzgReportStatusEnum.DRAFT.getStatus());
         wrapper.orderByAsc(QlzgReportDO::getId);
         wrapper.select(QlzgReportDO::getId);
         return selectList(wrapper).stream().map(QlzgReportDO::getId).toList();

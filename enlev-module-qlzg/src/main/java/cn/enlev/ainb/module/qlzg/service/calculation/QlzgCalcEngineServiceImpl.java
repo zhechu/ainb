@@ -12,6 +12,7 @@ import cn.enlev.ainb.module.qlzg.engine.valuation.ValuationMethod;
 import cn.enlev.ainb.module.qlzg.enums.QlzgModuleEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgOperatorEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgParamScopeEnum;
+import cn.enlev.ainb.module.qlzg.enums.QlzgParamSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgValuationMethodEnum;
 import cn.enlev.ainb.module.qlzg.framework.modules.QlzgModuleGate;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgCategoryService;
@@ -219,6 +220,7 @@ public class QlzgCalcEngineServiceImpl implements QlzgCalcEngineService {
             params.put(key, new FrozenParam(snapshot.getId(), key,
                     normalize(snapshot.getFrozenValueNum(), scale, rounding),
                     snapshot.getFrozenValueStr(),
+                    perCaseCoefficients(snapshot, scale, rounding),
                     snapshot.getSourceType(), snapshot.getBasis(),
                     scale, rounding));
         }
@@ -305,6 +307,18 @@ public class QlzgCalcEngineServiceImpl implements QlzgCalcEngineService {
             one.put("snapshot_id", param.snapshotId());
             one.put("value_num", param.numValue());
             one.put("value_str", param.strValue());
+            // 🔴 逐案系数写【规范文本】而不是那个 Map：库里这一列是 MySQL 的 json 列，
+            //    它按「键长度、再按字节」重排对象键，于是名次 3/10/2 存进去读出来是 2/3/10，
+            //    两份本该相同的 input_snapshot 会 diff 出差异 —— 而 D5 的验收恰恰要靠这个 diff。
+            //    canonicalJson 自己按名次升序渲染，与指纹走的是同一个方法，
+            //    所以「档案里存的」与「指纹算的」不可能分叉。
+            // 🔴 没有逐案系数时【不写这个键】而不是写 null：
+            //    存量档案（收益法/成本法、因素模型上线前的全部测算）的 input_snapshot
+            //    因此逐字节不变，与 FrozenParam#canonicalValue() 那条约束同源
+            String perCase = QlzgCalcNumbers.canonicalJson(param.jsonValue());
+            if (perCase != null) {
+                one.put("value_json", perCase);
+            }
             one.put("source_type", param.sourceType());
             one.put("basis", param.basis());
             params.put(entry.getKey(), one);
@@ -522,6 +536,70 @@ public class QlzgCalcEngineServiceImpl implements QlzgCalcEngineService {
     }
 
     /** 按品类 {@code param_schema} 声明的精度归一。🔴 {@code scale} 为空时原样返回，不猜 */
+    /**
+     * 🔴 把 {@code frozen_value_json} 解析成「案例名次 → 修正系数」，
+     * 且<b>只认</b> {@code source_type == FACTOR_DERIVED} 的快照
+     *
+     * <p>门控挂在<b>来源类型</b>上而不是「json 里是不是整数键」，因为
+     * {@code frozen_value_json} 这一列<b>不止</b>装逐案系数：
+     * 楼层价差表那类参考值（{@code ref_floor_price_diff_city}）也是复合值，
+     * 而它的键是 {@code "1F"} / {@code "6F"} 这种<b>文本</b>。
+     * 靠「键能不能解析成整数」来分派的话，那张表会被静默丢掉一半键，
+     * 而丢掉的部分不报错 —— 只是报告的楼层价差表少几行。
+     *
+     * <p>🔴 值一律走 {@code new BigDecimal(String.valueOf(...))}，
+     * <b>不</b>让 Jackson 直接绑成 {@code Map<Integer, Double>}：
+     * {@code QlzgCalcPathDisciplineGuardTest} 禁计算路径上出现 {@code double}，
+     * 而 JSON 里的小数默认就绑成 {@code Double}。
+     * 冻结那一侧写进库的<b>本来就是字符串</b>（{@code QlzgCalcNumbers.plain} 的产物），
+     * 所以正常路径上 {@code String.valueOf} 是恒等的、一位精度都不丢；
+     * 兜数值型只是为了不让一行历史脏数据把整次测算炸成 FAILED。
+     *
+     * <p>⚠️ 键解析不出来时 WARN 并<b>跳过</b>，不抛。跳过之后这个案例就没有逐案系数，
+     * 于是 {@code MarketComparisonMethod#requirePerCaseCoefficients} 会<b>响地</b>报出来
+     * （点名参数键与案例名次）—— 静默在这里是安全的，因为下游那道校验不静默。
+     *
+     * @return 名次 → 系数（已按 {@code param_schema} 声明的精度归一）；
+     *         没有逐案系数时返回 {@code null}（🔴 不是空 Map：
+     *         {@code FrozenParam#canonicalValue()} 靠 null 保证存量档案的指纹不漂）
+     */
+    private Map<Integer, BigDecimal> perCaseCoefficients(QlzgParamSnapshotDO snapshot,
+                                                         Integer scale, String rounding) {
+        if (!QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType().equals(snapshot.getSourceType())) {
+            return null;
+        }
+        Map<String, Object> raw = snapshot.getFrozenValueJson();
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        Map<Integer, BigDecimal> parsed = new LinkedHashMap<>(raw.size() * 2);
+        for (Map.Entry<String, Object> entry : raw.entrySet()) {
+            Integer sort = parseSort(entry.getKey());
+            if (sort == null || entry.getValue() == null) {
+                log.warn("[perCaseCoefficients] 参数 {} 的 frozen_value_json 里有一项键值不可用，已跳过"
+                                + "（键={}，calculationId={}）。🔴 这条 WARN 的后果是响的："
+                                + "该案例拿不到逐案系数，测算会在 requirePerCaseCoefficients 上被拦下",
+                        snapshot.getParamKey(), entry.getKey(), snapshot.getCalculationId());
+                continue;
+            }
+            parsed.put(sort, normalize(
+                    new BigDecimal(String.valueOf(entry.getValue())), scale, rounding));
+        }
+        return parsed.isEmpty() ? null : parsed;
+    }
+
+    /** 案例名次的解析；不是整数一律返回 {@code null}（🔴 不兜成 0，兜了就会与真实名次 0 混淆） */
+    private static Integer parseSort(String text) {
+        if (!StringUtils.hasText(text)) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(text.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     private static BigDecimal normalize(BigDecimal value, Integer scale, String rounding) {
         if (value == null || scale == null || scale < 0) {
             return value;

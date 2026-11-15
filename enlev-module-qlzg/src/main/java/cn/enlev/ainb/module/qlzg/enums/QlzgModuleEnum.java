@@ -77,12 +77,26 @@ public enum QlzgModuleEnum {
      *
      * <p>§2.6.4 底线 1：溯源（八类 {@code qlzg_provenance}）不可关，
      * 「关掉溯源的『AI 报告生成器』就是一台不可举证的编造机器，这个功能我们不做」。
+     *
+     * <p>🔴 {@code qlzg_case_adjustment}（因素级修正明细）归这里，<b>不</b>归 {@link #CASE}，
+     * 尽管它的 DO / Mapper / Service / Controller 全在 {@code caseinfo} 包里。
+     * 判据与 {@code qlzg_param_snapshot} 那条<b>同源</b>（见 {@link #CALC} 的注释）：
+     * 碰它的 Bean 有两个，其中一个是 {@code service/param/QlzgParamSnapshotServiceImpl}
+     * —— core 的包、<b>不挂门控</b>，冻结时既<b>读</b>它聚合逐案系数、
+     * 又<b>写</b>它的 {@code frozen_at} 上锁，而那两句就在<b>同一个方法</b>里。
+     * 表若跟着 {@code case} 走，就是「Bean 在、表不在」，炸点是<b>第一次写快照</b>
+     * —— 半张表状态里最难认的一种。
+     * ⚠️ 反过来的形状（表在、录入侧的 Bean 不在）是<b>良性</b>的：
+     * {@code case} 关掉时这张表空着没人写，与 {@link #SIGN} / {@link #ARCHIVE}
+     * 在 MVP 期「只有表、没有 Bean」同形。
+     * 于是分工是：<b>表</b>跟着不可关的 CORE 走，<b>录入页那两个 Bean</b> 挂
+     * {@code @QlzgModuleGate(CASE)}（没有案例库就没有可比案例可修正，页面不该存在）。
      */
     CORE("core", "核心（立项·资料·参数·溯源·留痕）", false, "I0",
             "qlzg_project", "qlzg_subject", "qlzg_subject_index",
             "qlzg_client", "qlzg_org", "qlzg_org_appraiser", "qlzg_category",
             "qlzg_material", "qlzg_material_field",
-            "qlzg_param", "qlzg_param_snapshot", "qlzg_task",
+            "qlzg_param", "qlzg_param_snapshot", "qlzg_case_adjustment", "qlzg_task",
             "qlzg_provenance", "qlzg_review", "qlzg_review_waiver",
             "qlzg_field_def", "qlzg_progress_stage",
             "qlzg_report", "qlzg_report_field", "qlzg_report_section",
@@ -140,6 +154,11 @@ public enum QlzgModuleEnum {
      * 定为<b>同构</b>（都支持 {@code tenant_id} 可空、都有确定性打分列、
      * 都由同一个 {@code ComparableSelector} 的两个实现驱动），同构的两张表不同组，
      * I15 就要单独解释一次为什么。
+     *
+     * <p>🔴 {@code qlzg_case_adjustment}（因素级修正明细）<b>刻意不在</b>这张清单里，
+     * 尽管它记的是「某个案例的某个因素比标的差多少」—— 别当漏项补上，理由见 {@link #CORE}。
+     * 关掉 {@code case} 之后要退化的是<b>录入页</b>（那两个 Bean 挂着本模块的门控），
+     * 不是<b>表</b>：冻结时读它聚合、写它上锁的 {@code QlzgParamSnapshotServiceImpl} 属 CORE。
      */
     CASE("case", "案例库", true, "I3",
             "qlzg_case", "qlzg_case_match", "qlzg_case_source", "qlzg_comparable_company"),

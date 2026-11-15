@@ -28,16 +28,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <li>把 {@code extract} 里那个 {@code for (String code : SECTION_CODES)} 改成
  *     「只遍历 rendered 里真有的节」→ <b>13 个红</b>：本文件 3 个，外加
  *     {@code QlzgRuleFactLoaderTest} 10 个 —— {@code QlzgRuleFactLoader#selfCheck}
- *     在装载那一刻就抛「少供了 23 个事实」。按脚本 07 的纪律 (a)，
+ *     在装载那一刻就抛「少供了 38 个事实」。按脚本 07 的纪律 (a)，
  *     expr 引用了一个 loader 没供上的名字 → 整次运行判成 {@code run_status = FAILED}，
  *     复核工作台那一行是灰色问号，定稿被 {@code REVIEW_RUN_INCOMPLETE} 恒拦。
  *     这<b>响的</b>一半早就有人守着；</li>
  * <li>把 {@code joinText} 对空节的返回值从 {@code ""} 改成 {@code "（本节未填写）"}
  *     → <b>只有本文件 2 个红</b>，其余 1755 个全绿。键一个不缺，
- *     {@code selfCheck} 一句也不响，而 23 条 {@code textLen} 全变成 8 ——
+ *     {@code selfCheck} 一句也不响，而 38 条 {@code textLen} 全变成 8 ——
  *     R20 / R21 / R27 / R28 的判据都是 {@code textLen > 0} 这一类，
  *     于是一份<b>一节正文都没有</b>的报告被判成「每节都有正文」，四条规则一起静默通过。</li>
  * </ol>
+ * ⚠️ 上面两次变异是在 <b>1.0 的 23 节树</b>上做的（2026-11-06），而文中的 38 是
+ * <b>2.0 树</b>（脚本 35）下的数字：日期记的是<b>当时</b>那两次运行，
+ * 计数写的是<b>当前</b>的树 —— 树再变就再改这两个数。
+ * 形状（谁红、为什么红、哪种更坏）不随树变。
  * 🔴 第 2 种比第 1 种坏得多：第 1 种给用户一个灰色问号（他知道复核没跑成），
  * 第 2 种给他一张<b>全绿的清单</b>。而「一份空报告该报的是缺 8 节」这件事
  * ——如实产出全 0，R20/R21/R27/R28 一起<b>命中</b>，评估师看到的是一个他能动手改的结论——
@@ -50,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 也就是词表自己声明的中性值。
  *
  * <h3>📌 {@code sections.*} 有<b>三个</b>产出方，本文件只管第一个</h3>
- * ① {@link QlzgSectionFactExtractor#extract}（23 条 {@code textLen} + 17 条判定事实）；
+ * ① {@link QlzgSectionFactExtractor#extract}（38 条 {@code textLen} + 17 条判定事实）；
  * ② {@code treeDiff}，由 {@code QlzgRuleFactLoader#putSections} 自己 put（3 条，要 schema）；
  * ③ {@link QlzgRuleFacts#envFor}，在<b>每条规则</b>上按那份规则自己的 {@code expr_params} 算
  * （落在 {@code sections.} 根下的只有 R22 的 {@code S02.containsCompoundPurpose}）。
@@ -80,22 +84,26 @@ class QlzgSectionFactExtractorEmptyInputTest {
             "sections.treeMismatchCount");
 
     /**
-     * 🔴 依赖<b>规则自己</b>的 {@code expr_params} 才能算的事实，共 2 个
+     * 🔴 依赖<b>规则自己</b>的 {@code expr_params} 才能算的事实，共 6 个
      *
      * <p>取法是「给 {@link QlzgRuleFacts} 一份空的基础 env，再问它能供上什么」——
-     * 差集恰好就是那 2 个。🔴 <b>刻意不是</b>手抄常量名：这两个键按设计不在基础 env 里
+     * 差集恰好就是那 6 个。🔴 <b>刻意不是</b>手抄常量名：这六个键按设计不在基础 env 里
      * （{@code QlzgRuleFacts} 的构造函数见到它们在 baseEnv 里会直接抛），
      * 而「哪些事实是按需算的」这件事由 {@code QlzgRuleEnablementGuardTest} 钉着身份与规模，
      * 所以这里跟着 {@code suppliedKeys()} 走不会静默放宽。
      *
-     * <p>其中落在 {@code sections.} 根下的只有 R22 的
-     * {@code sections.S02.containsCompoundPurpose}（另一个是 {@code calc.determinationReasonBanOnly}，
-     * 前缀不同、本来就进不了比对集合）。它的词表来自规则行那一列 {@code p.compoundPhrases}，
-     * 而 {@link QlzgSectionFactExtractor#emptyInput()} 手上没有规则行 —— 与上面那三个同一种「拿不到输入」，
-     * 但来源不同：那三个由 loader 补，这 2 个由 {@code envFor} 在每条规则上补。
+     * <p>六个是：R08 的 {@code calc.determinationReasonBanOnly}（词表 {@code p.banPhrases}）、
+     * R22 的 {@code sections.S02.containsCompoundPurpose}（词表 {@code p.compoundPhrases}）、
+     * R53 的 {@code calc.totalPriceRoundingMismatchCount}（万元口径的小数位
+     * {@code p.scaleYuanWan}）、R54 的那三个 {@code report.mutuallyExclusive*}
+     * （互斥选项组 {@code p.groups}）。
+     *
+     * <p>其中落在 {@code sections.} 根下的<b>只有</b> R22 那一个，其余五个前缀不同、
+     * 本来就进不了本文件的比对集合。它们与上面那三个 {@code treeDiff} 键是同一种「拿不到输入」，
+     * 但来源不同：那三个由 loader 补，这六个由 {@code envFor} 在每条规则上补。
      */
     private static final Set<String> PARAM_DEPENDENT_FACTS =
-            new QlzgRuleFacts(Map.of(), null, null).suppliedKeys();
+            new QlzgRuleFacts(Map.of(), QlzgRuleRawInputs.empty()).suppliedKeys();
 
     private static final String SECTIONS_PREFIX = "sections.";
 
@@ -122,13 +130,18 @@ class QlzgSectionFactExtractorEmptyInputTest {
     }
 
     @Test
-    @DisplayName("🔴 23 个章节码【每一个】都有一条 textLen，哪怕这一节压根不存在")
+    @DisplayName("🔴 38 个章节码【每一个】都有一条 textLen，哪怕这一节压根不存在")
     void everySectionCodeGetsATextLenFactEvenWhenNothingWasRendered() {
         Map<String, Object> facts = QlzgSectionFactExtractor.extract(
                 QlzgSectionFactExtractor.emptyInput());
 
         List<String> codes = QlzgRuleFactKeys.SECTION_CODES;
-        assertEquals(23, codes.size(), "脚本 06 那棵树是 23 节，数变了要回这里改断言");
+        // 🔴 38 = 脚本 35 那棵 2.0 树（22 主干 + 9 二级 + 7 三级）。
+        //    改这个数之前先问一句「新增的这一节该由哪条规则守」——
+        //    一条【没有规则读它】的 textLen 是白产出的，
+        //    一条【有规则读、而 extract 没产出】的会让那条规则整次 FAILED
+        //    （下面那条 containsKey 断言拦的正是后者）
+        assertEquals(38, codes.size(), "脚本 35 那棵 2.0 树是 38 节，数变了要回这里改断言");
         for (String code : codes) {
             String key = SECTIONS_PREFIX + QlzgRuleFactKeys.envCodeOf(code) + ".textLen";
             assertTrue(facts.containsKey(key),
@@ -155,9 +168,9 @@ class QlzgSectionFactExtractorEmptyInputTest {
                 expected.add(key);
             }
         }
-        // 🔴 这一条自检证明上面那个筛选不是空转：expected 至少要把 23 条 textLen 与
+        // 🔴 这一条自检证明上面那个筛选不是空转：expected 至少要把 38 条 textLen 与
         //    S04/S06/S08/S12 那批布尔一起收进来。空集会让 containsAll 恒真、全绿
-        assertTrue(expected.size() >= 23 + 15,
+        assertTrue(expected.size() >= 38 + 15,
                 "比对基准只有 " + expected.size() + " 个键，说明筛选写错了，这条断言在空转");
         assertTrue(facts.keySet().containsAll(expected),
                 "空报告少产出了这些事实：" + difference(expected, facts.keySet())

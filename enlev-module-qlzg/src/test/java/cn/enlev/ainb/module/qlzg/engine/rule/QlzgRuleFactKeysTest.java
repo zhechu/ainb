@@ -39,8 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 只有一条比对是发现不了的。
  *
  * <h3>🔴 最贵的一条断言：{@code envCodeOf} / {@code sectionCodeOf} 的往返</h3>
- * aviator 解析不了带连字符的变量名，而 23 个章节真码里有 <b>6 个</b>带连字符
- * （{@code S07-1…S07-5}、{@code S08-1}），它们是脚本 06 灌进 {@code section_schema} 的、
+ * aviator 解析不了带连字符的变量名，而 38 个章节真码里有 <b>16 个</b>带连字符
+ * （{@code S03-1…S03-3}、{@code S07-1…S07-5}、{@code S07-1-1…S07-1-7}、{@code S08-1}），
+ * 它们是脚本 35 灌进 {@code section_schema} 的、
  * 不是本仓能改的。这一条映射坏了的表现分两半，两半都是<b>静默</b>的：
  * <ul>
  * <li>loader 忘了映射 → env 里的键是 {@code sections.S07-1.textLen}，
@@ -70,10 +71,16 @@ class QlzgRuleFactKeysTest {
     class SectionCodes {
 
         @Test
-        @DisplayName("23 个码是脚本 06 那棵树，无重复，其中 6 个带连字符")
-        void sectionCodesAreTheTreeFromScript06() {
+        @DisplayName("38 个码是脚本 35 那棵 2.0 树，无重复，其中 16 个带连字符")
+        void sectionCodesAreTheTreeFromScript35() {
             List<String> codes = QlzgRuleFactKeys.SECTION_CODES;
-            assertEquals(23, codes.size(),
+            // 🔴 38 = 22 主干 + 9 二级（S03-1/2/3、S07-1…S07-5、S08-1）+ 7 三级（S07-1-1…7）
+            // ⚠️ 词表【领先】于库：脚本 35 还没跑之前，库里的 section_schema 仍是 1.0 的 23 节。
+            //    这个先后顺序是刻意的（先让 Java 侧认得出新码，再灌种子），
+            //    且不会造成漂移 —— 多出来的码在空报告上一律产出 textLen = 0，
+            //    正是 QlzgSectionFactExtractorEmptyInputTest 钉的那个中性值；
+            //    而在 2.0 树落地之前【没有任何一条规则 expr 读它们】
+            assertEquals(38, codes.size(),
                     "🔴 章节码的条数变了。加一节要同时想清楚「这一节该由哪条规则守」——"
                             + "SECTION_CODES 的注释里写着，那次手工加行正是让人停下来想这件事的机会。"
                             + "删一节则要先确认没有 expr 写死了它（R20 的 sections.S07A.textLen 就是写死的）");
@@ -82,7 +89,14 @@ class QlzgRuleFactKeysTest {
                             + "「两个章节码归一后撞成同一个 env 键」，而那个异常发生在【类加载期】——"
                             + "表现是整个应用起不来，报错指着 QlzgRuleFactKeys 而不是指着改码的那次提交");
             List<String> hyphenated = codes.stream().filter(c -> c.indexOf('-') >= 0).toList();
-            assertEquals(List.of("S07-1", "S07-2", "S07-3", "S07-4", "S07-5", "S08-1"), hyphenated,
+            // 🔴 顺序 = SECTION_CODES 里的声明序（按码排、子节紧跟父节），不是字典序也不是 sort 序
+            assertEquals(List.of(
+                            "S03-1", "S03-2", "S03-3",
+                            "S07-1",
+                            "S07-1-1", "S07-1-2", "S07-1-3", "S07-1-4",
+                            "S07-1-5", "S07-1-6", "S07-1-7",
+                            "S07-2", "S07-3", "S07-4", "S07-5",
+                            "S08-1"), hyphenated,
                     "带连字符的章节码清单变了。🔴 这一份就是 envCodeOf 存在的全部理由，"
                             + "它变成空的那一刻 envCodeOf 就是纯粹的多余（但【不要】顺手删，见下条断言）");
             assertTrue(codes.stream().noneMatch(c -> c.indexOf('_') >= 0),
@@ -108,6 +122,10 @@ class QlzgRuleFactKeysTest {
         @DisplayName("映射【不是】空转：连字符那条在 aviator 里真的解析不了，下划线那条真的能判")
         void theMappingIsLoadBearingNotCosmetic() {
             // 🔴 正向：归一之后的键必须真能编译、真能求值成一个布尔判定
+            // 📌 这个循环遍历的是【全部】带连字符的码，所以 2.0 的三级码
+            //    （S07-1-1 → S07_1_1，归一后是【双下划线】）也在里面 ——
+            //    「aviator 认不认双下划线」这个疑问因此有一条常绿的断言在回答，
+            //    不必再在灌种子之前手工 compile 一次（静默失效风险表第 5 条）
             for (String code : QlzgRuleFactKeys.SECTION_CODES) {
                 if (code.indexOf('-') < 0) {
                     continue;
@@ -159,7 +177,7 @@ class QlzgRuleFactKeysTest {
         }
 
         @Test
-        @DisplayName("23 个码【每一个】都有一条 textLen 事实，缺的填 0")
+        @DisplayName("38 个码【每一个】都有一条 textLen 事实，缺的填 0")
         void everySectionCodeHasATextLenFact() {
             List<String> missing = new ArrayList<>();
             for (String code : QlzgRuleFactKeys.SECTION_CODES) {

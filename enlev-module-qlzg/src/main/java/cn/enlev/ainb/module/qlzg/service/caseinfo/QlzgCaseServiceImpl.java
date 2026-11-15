@@ -471,6 +471,20 @@ public class QlzgCaseServiceImpl implements QlzgCaseService {
         row.setDecoration(trimToNull(reqVO.getDecoration()));
         row.setBuiltYear(reqVO.getBuiltYear());
         row.setStructure(trimToNull(reqVO.getStructure()));
+        // 🔴 以下 8 个是报告「可比实例主要情况表」的行，不是修正因子（脚本 45 加的 8 个列）。
+        //    buildRow 刻意<b>不</b>用 BeanUtils.toBean（那会把 reqVO 的 id 一起拷过来，
+        //    MP 于是按给定主键 insert，一次 /create 就能覆盖一条已有案例，
+        //    而它要过的权限串只是 qlzg:case:create）—— 所以「哪些列可写」在代码里是<b>可数的</b>，
+        //    加列必须在这儿加一行，漏了的表现是<b>编译通过、入库成功、那一列恒为 NULL</b>，
+        //    纸上那一格印【缺值】。
+        row.setHouseLayout(trimToNull(reqVO.getHouseLayout()));
+        row.setBuildingType(trimToNull(reqVO.getBuildingType()));
+        row.setOwnershipCondition(trimToNull(reqVO.getOwnershipCondition()));
+        row.setTransactionMode(trimToNull(reqVO.getTransactionMode()));
+        row.setPaymentMode(trimToNull(reqVO.getPaymentMode()));
+        row.setFinancingCondition(trimToNull(reqVO.getFinancingCondition()));
+        row.setTaxBurden(trimToNull(reqVO.getTaxBurden()));
+        row.setTransactionPurpose(trimToNull(reqVO.getTransactionPurpose()));
         row.setOriginUrl(trimToNull(reqVO.getOriginUrl()));
         // 🔴 导入行的这两样<b>不再逐行校验</b>：它们在批次层面各校验一次
         //    （文件可见性 + 佐证类型认得），见 ImportBatch 的注释。

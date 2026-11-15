@@ -5,15 +5,18 @@ import cn.enlev.ainb.framework.common.exception.enums.GlobalErrorCodeConstants;
 import cn.enlev.ainb.framework.tenant.core.context.TenantContextHolder;
 import cn.enlev.ainb.framework.test.core.ut.BaseMockitoUnitTest;
 import cn.enlev.ainb.module.qlzg.controller.admin.param.vo.QlzgParamSnapshotChangeReqVO;
+import cn.enlev.ainb.module.qlzg.dal.dataobject.caseinfo.QlzgCaseAdjustmentDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.param.QlzgParamDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.param.QlzgParamSnapshotDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.project.QlzgProjectDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.subject.QlzgSubjectDO;
 import cn.enlev.ainb.module.qlzg.dal.mysql.calculation.QlzgCalculationMapper;
+import cn.enlev.ainb.module.qlzg.dal.mysql.caseinfo.QlzgCaseAdjustmentMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamSnapshotMapper;
 import cn.enlev.ainb.module.qlzg.enums.QlzgCalculationStatusEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgParamScopeEnum;
+import cn.enlev.ainb.module.qlzg.enums.QlzgParamSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgProvenanceSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgCategoryService;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgParamSchemaItem;
@@ -34,11 +37,15 @@ import org.mockito.Mock;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static cn.enlev.ainb.framework.test.core.util.AssertUtils.assertServiceException;
+import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.CASE_ADJUSTMENT_AGGREGATE_INVALID;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_ITEM_UNKNOWN;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_MODIFY_REASON_REQUIRED;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_REQUIRED;
@@ -63,7 +70,7 @@ import static org.mockito.Mockito.when;
 /**
  * {@link QlzgParamSnapshotServiceImpl} 的单测 —— 口径冻结与「冻结后再改」
  *
- * <h3>🔴 本类钉的是<b>三条会在几年后才暴露</b>的纪律，它们都不会当场报错</h3>
+ * <h3>🔴 本类钉的是<b>四条会在几年后才暴露</b>的纪律，它们都不会当场报错</h3>
  * <ol>
  *   <li><b>溯源先写、快照后写</b>（{@link Freeze#provenanceIsWrittenBeforeTheSnapshot()}）：
  *       反过来的唯一后果是 {@code provenance_id} 为 NULL，而 NULL 是<b>合法</b>的，
@@ -75,6 +82,15 @@ import static org.mockito.Mockito.when;
  *   <li><b>值没变不算一次变更</b>（{@link Change#anUnchangedValueIsNotAChange()}）：
  *       误报「你改了口径请写理由」的代价是用户学会<b>随手编一个理由</b>，
  *       而一个编出来的理由比没有理由更坏 —— 它在档案里看着像真的。</li>
+ *   <li><b>冻结成功后要把那批因素明细锁上</b>
+ *       （{@link FactorDerived#aSuccessfulFreezeStampsTheRowsItJustAggregated()}）：
+ *       {@code qlzg_case_adjustment.frozen_at} 全仓<b>只有这一个写入方</b>，
+ *       少了它那一列恒为 NULL、{@code QlzgCaseAdjustmentDO} 那句「非空即不可变」永远不成立，
+ *       录入侧的冻结闸<b>恒开</b> —— 评估师在报告定稿之后还能改纸上那张因素表里的任何一个数，
+ *       改完全程 200 无异常，而归档的 {@code input_snapshot} 与纸面从此对不上。
+ *       🔴 这条是<b>实测发现的既有缺陷</b>（2026-11-08）：明细表建了、DO 的注释写了锁的语义、
+ *       聚合也读了它，就是没有任何一处盖时间戳 —— 一道装成样子的闸比没装更坏，
+ *       因为下一个人会以为档案有锁看着。</li>
  * </ol>
  *
  * <h3>🔴 这里<b>刻意不测</b>事务边界</h3>
@@ -97,6 +113,17 @@ public class QlzgParamSnapshotServiceImplTest extends BaseMockitoUnitTest {
     private static final String DISTRICT = "330106";
     private static final String LIBRARY_BASIS = "杭政函〔2024〕15号 附件 2 第 3 页";
     private static final String FALLBACK = "按辖区回退：330106 → 330100 命中";
+
+    // ---------- 因素级聚合那组用例的夹具常量 ----------
+    /** 五个修正步之一（🔴 键是 {@code adj_market_time}，不是 {@code adj_market}） */
+    private static final String LOCATION_KEY = "adj_location";
+    private static final Long LOCATION_PARAM_ID = 21L;
+    /** 两个终选案例。默认名次是 55→1、66→2；{@code theJsonIsKeyedBySortNotByCaseId} 刻意对调 */
+    private static final Long CASE_ONE = 55L;
+    private static final Long CASE_TWO = 66L;
+    /** 🔴 一个【没被终选】的案例：它的明细行不进本次算式、也不上本次的纸，所以不该被锁 */
+    private static final Long CASE_THREE = 77L;
+    private static final String DERIVED_BASIS = "演示数据，非真实市场统计（机构内部口径）";
 
     @InjectMocks
     private QlzgParamSnapshotServiceImpl snapshotService;
@@ -128,6 +155,14 @@ public class QlzgParamSnapshotServiceImplTest extends BaseMockitoUnitTest {
 
     @Mock
     private QlzgCategoryService categoryService;
+
+    /**
+     * 🔴 值<b>只读不写</b>：因素明细的写入口在录入页那一条 Service，
+     * 本类只钉「冻结那一刻把它聚合进 {@code frozen_value_json}」这一段，
+     * 外加冻结成功后给那批行盖上 {@code frozen_at} 锁（{@code markFrozen}）
+     */
+    @Mock
+    private QlzgCaseAdjustmentMapper caseAdjustmentMapper;
 
     @AfterEach
     void tearDown() {
@@ -540,6 +575,298 @@ public class QlzgParamSnapshotServiceImplTest extends BaseMockitoUnitTest {
         }
     }
 
+    // ==================== 因素级聚合 ====================
+
+    /**
+     * 比较法冻结时，{@code adj_*} 那几行的值是<b>聚合出来的</b>
+     *
+     * <h3>🔴 本组钉的第一件事就是 {@link #theDerivedRowsAreMarkedFactorDerived()}</h3>
+     * 失效形状写在设计方案的风险表第 21 条：{@code freezeOne} 那一行原本是
+     * {@code snapshot.setSourceType(param.getSourceType())} —— <b>照抄参数库</b>。
+     * 不改的话 {@code MarketComparisonMethod} 那个「取不到逐案系数就抛」的回退判据
+     * （{@code source_type == FACTOR_DERIVED}）<b>恒假</b>，于是三个案例静默共用
+     * 代表值那一个数：比准价格接近但不等、报告照出、复核照过、全程 200 无异常，
+     * 而那三个数要归档 30 年。
+     *
+     * <h3>🔴 第二件事是<b>退回旧行为的那几支必须逐字退回</b></h3>
+     * 收益法 / 成本法、品类还没配因素模型、案例一条明细都没有 —— 这三种情况下
+     * {@code source_type} 仍抄参数库、{@code frozen_value_json} 仍为 null，
+     * 于是 {@code FrozenParam#canonicalValue()} 逐字节不变、存量档案的指纹不漂。
+     * 「新通路没接上」与「旧通路被顺手改了」是同一个 bug 的两个方向，两边都要钉。
+     */
+    @Nested
+    @DisplayName("因素级聚合")
+    class FactorDerived {
+
+        @Test
+        @DisplayName("🔴🔴 有因素明细的 adj_* 行 source_type 必须是 FACTOR_DERIVED，同一次冻结里其余行不变")
+        void theDerivedRowsAreMarkedFactorDerived() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            stubLibraryRow(libraryParam());
+            stubAdjustments(twoCasesOfTwoFactors());
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L, 5002L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm(), item(true)),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            List<QlzgParamSnapshotDO> frozen = captureSnapshots(2);
+            QlzgParamSnapshotDO derived = frozen.get(0);
+            QlzgParamSnapshotDO plain = frozen.get(1);
+
+            // 🔴 本用例的主要内容：这一句是引擎那个响的回退判据的唯一来源
+            assertEquals(QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType(), derived.getSourceType());
+            // 🔴 反方向同样重要：一律写成 FACTOR_DERIVED 的话，收益法的资本化率
+            //    也会被要求逐案系数，而它压根没有案例 —— 引擎当场抛
+            //    CALCULATION_CASE_COEFFICIENT_MISSING，收益法整个跑不了
+            assertEquals("GOVERNMENT", plain.getSourceType(), "没有因素明细的行照抄参数库");
+            assertNull(plain.getFrozenValueJson());
+
+            // 🔴 键是【名次】不是案例编号：caseId 是自增编号，
+            //    ScoredCase#canonicalInputParts 显式把它排除在指纹之外，
+            //    而 ScoredCase#canonicalValue 是【含 sort】的（「顺序就是比较法算式的一部分」）
+            assertEquals(List.of("1", "2"), new ArrayList<>(derived.getFrozenValueJson().keySet()));
+            // 🔴 值一律是【字符串】：Jackson 会把裸数字反序列化成 Double，
+            //    而计算路径禁 double（QlzgCalcPathDisciplineGuardTest）
+            assertEquals("0.9709", derived.getFrozenValueJson().get("1"),
+                    "案例一：区位合计 103 → 100 ÷ 103 = 0.9709（照 xlsx F106）");
+            assertEquals("1.0204", derived.getFrozenValueJson().get("2"),
+                    "案例二：区位合计 98 → 100 ÷ 98 = 1.0204");
+            // 代表值 = 各案例系数的算术平均，只用于确认页预填与 missingInputs 判空
+            assertEquals(new BigDecimal("0.9957"), derived.getFrozenValueNum());
+            assertNull(derived.getFrozenValueStr(), "这一行现在是数值型逐案系数，文本值一律置空");
+            // 🔴 依据里要写明这个数是聚合出来的：R36 判「关键参数有没有权威依据」，
+            //    而 FACTOR_DERIVED 让它从命中翻成不命中，靠的正是这句话把来路说清
+            assertTrue(derived.getBasis().contains("【本值由 2 项因素系数逐案聚合得出"), derived.getBasis());
+            assertTrue(derived.getBasis().startsWith(DERIVED_BASIS), derived.getBasis());
+        }
+
+        @Test
+        @DisplayName("🔴 逐案系数的键【跟着名次走】：把名次对调，json 也跟着对调")
+        void theJsonIsKeyedBySortNotByCaseId() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            stubAdjustments(twoCasesOfTwoFactors());
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            // 🔴 名次与 caseId 的大小关系【反过来】：案例二（编号 66）拿名次 1，
+            //    案例一（编号 55）拿名次 2。按 caseId 作键的话这里会得到 {"55":…,"66":…}，
+            //    而按名次作键必须得到 {"1":<案例二的系数>,"2":<案例一的系数>}
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_TWO, 1, CASE_ONE, 2)));
+
+            Map<String, Object> json = captureSnapshot().getFrozenValueJson();
+            assertEquals("1.0204", json.get("1"), "名次 1 是案例二（编号 66）");
+            assertEquals("0.9709", json.get("2"), "名次 2 是案例一（编号 55）");
+        }
+
+        @Test
+        @DisplayName("🔴🔴 项集来自【声明】不是【查到的行】：孤儿行不进合计，缺的项按 100 补")
+        void theItemSetComesFromTheSchemaNotFromTheRows() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            List<QlzgCaseAdjustmentDO> rows = new ArrayList<>(twoCasesOfTwoFactors());
+            // 🔴 孤儿行：品类改版把「楼层」改名成「所在楼层」，明细没跟着迁。
+            //    这一行在库里【完全合法】、schema 里的项也【完全合法】，只是两边不再指同一件事
+            rows.add(adjustment(CASE_ONE, "location_view_renamed", "200"));
+            // 🔴 缺项：案例一没有 location_orientation 那一行（录入页漏填）
+            rows.removeIf(row -> CASE_ONE.equals(row.getCaseId())
+                    && "location_orientation".equals(row.getFactorKey()));
+            stubAdjustments(rows);
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            Map<String, Object> json = captureSnapshot().getFrozenValueJson();
+            // 孤儿行进了合计的话：103 + 200 − 100 = 203 → 100 ÷ 203 = 0.4926，
+            // 而它落在 range [0.5, 2.0] 之外 → 抛错。缺项没补的话：
+            // 只剩 103 一项 → 103 − 0 = 103（n_k=1）→ 0.9709 但含义已经变了。
+            // 两个错法都不会静默，可「项集分叉」本身在报告的因素表上是看不出来的
+            assertEquals("0.9709", json.get("1"),
+                    "案例一：声明的两项 = 103（临街）+ 100（朝向按无差异补）→ 合计 103");
+            assertEquals("1.0204", json.get("2"));
+        }
+
+        @Test
+        @DisplayName("🔴 一条明细都没有 → 逐字退回参数库的标量值（且 WARN 说明后果）")
+        void noAdjustmentRowsFallsBackVerbatim() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            stubAdjustments(List.of());
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            QlzgParamSnapshotDO frozen = captureSnapshot();
+            // 🔴 这一支必须与加因素模型之前【逐字节相同】：source_type 抄参数库、json 为 null，
+            //    于是 FrozenParam#canonicalValue() 不变、存量档案的指纹不漂
+            assertEquals("ORG_INTERNAL", frozen.getSourceType());
+            assertNull(frozen.getFrozenValueJson());
+            assertEquals(new BigDecimal("1.0000"), frozen.getFrozenValueNum());
+            assertEquals(DERIVED_BASIS, frozen.getBasis(), "退回旧行为时依据原样冻结，不追加聚合说明");
+        }
+
+        @Test
+        @DisplayName("🔴 没有终选案例（收益法 / 成本法）→ 根本不读 qlzg_case_adjustment")
+        void incomeAndCostMethodsNeverTouchTheAdjustmentTable() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubSubjectProjectAndSchema(LOCATION_KEY);
+            stubLibraryRow(chainLibraryParam());
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            // 🔴 用【五参】重载：FreezeCommand#caseSortById 默认空 Map
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm())));
+
+            assertEquals("ORG_INTERNAL", captureSnapshot().getSourceType());
+            // 🔴 这一条 verify 是本用例的主要内容：收益法一次测算会冻十几条口径，
+            //    每条都去扫一遍 212 行的因素明细表是白扫；
+            //    而「扫了但没用上」在库里看不出来，只有这里能钉住
+            verifyNoInteractions(caseAdjustmentMapper);
+        }
+
+        @Test
+        @DisplayName("🔴 在参数确认页改一个聚合出来的值 → 拒，并指回因素明细页")
+        void aDerivedValueCannotBeEditedOnTheConfirmPage() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            stubAdjustments(twoCasesOfTwoFactors());
+
+            QlzgParamConfirmItem edited = new QlzgParamConfirmItem(LOCATION_KEY, LOCATION_PARAM_ID, true,
+                    new BigDecimal("0.9500"), null, null, "本项目区位偏差，按机构口径下调", FALLBACK);
+            assertBadRequest(() -> snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                            Set.of(LOCATION_KEY), List.of(edited),
+                            caseSorts(CASE_ONE, 1, CASE_TWO, 2))),
+                    "参数「adj_location」的值由 2 项因素系数逐案聚合得出"
+                            + "（算式：类别合计 = Σ系数 − (项数 − 1) × 100，修正系数 = 100 ÷ 合计），"
+                            + "不能在参数确认页直接改。要调整请去「因素明细」页改对应案例的系数");
+            // 🔴 另一种处置是「收下理由、然后照旧用聚合值」——那会让评估师以为
+            //    他手填的 0.9500 生效了，而纸面上印的还是那张 53 行的因素明细表
+            verifyNoInteractions(snapshotMapper, provenanceService);
+        }
+
+        @Test
+        @DisplayName("🔴 品类没为这一步声明 scale → 拒：该保留几位小数没有任何人决定过")
+        void aFactorStepWithoutADeclaredScaleIsRejected() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(null);
+            stubLibraryRow(chainLibraryParam());
+            stubAdjustments(twoCasesOfTwoFactors());
+
+            // 🔴 兜一个默认精度的话，「品类忘了声明 scale」这个配置缺陷会变成
+            //    「所有品类的修正系数都是 4 位」这个没人批准过的事实，
+            //    而它在纸面上完全正常
+            ServiceException e = assertThrows(ServiceException.class, () -> snapshotService.freeze(
+                    new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID, Set.of(LOCATION_KEY),
+                            List.of(chainConfirm()), caseSorts(CASE_ONE, 1, CASE_TWO, 2))));
+            assertEquals(CASE_ADJUSTMENT_AGGREGATE_INVALID.getCode(), e.getCode());
+            verifyNoInteractions(snapshotMapper, provenanceService);
+        }
+
+        @Test
+        @DisplayName("🔴 归档文本要带上逐案系数：只印代表值等于印了一个算式里没用过的数")
+        void theSnapshotTextCarriesThePerCaseCoefficients() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            stubAdjustments(twoCasesOfTwoFactors());
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            String text = captureProvenance().getSnapshotText();
+            // 🔴 snapshot_text 存在的全部理由是「不 join 任何表也能自证」（法第 29 条）。
+            //    只印 0.9957 的话，三年后翻档案的人拿它去对纸面上的 100/103 与 100/98，
+            //    一个都对不上 —— 而 0.9957 这个数在整条算式里【从来没被用过】
+            assertTrue(text.contains("0.9957"), text);
+            assertTrue(text.contains("逐案（名次 → 系数）={1:0.9709,2:1.0204}"), text);
+        }
+
+        @Test
+        @DisplayName("🔴🔴 冻结成功后锁上本次用到的那批明细——frozen_at 全仓唯一的写入方就是这一句")
+        void aSuccessfulFreezeStampsTheRowsItJustAggregated() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            List<QlzgCaseAdjustmentDO> rows = new ArrayList<>(twoCasesOfTwoFactors());
+            withIds(rows, 901L, 902L, 903L, 904L);
+            // 估价对象自身那一列：不参与聚合（loadCoefficients 跳过 case_id = 0），
+            // 但它是因素表【最左边那两列】，改了它纸就变了
+            rows.add(adjustment(905L, QlzgCaseAdjustmentDO.SUBJECT_SELF, "location_traffic", "100"));
+            // 🔴 没被终选的案例（评估师换了可比案例，上一批的行还在库里）
+            rows.add(adjustment(906L, CASE_THREE, "location_traffic", "103"));
+            stubAdjustments(rows);
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            // 🔴 一句 verify 钉四件事：① 行号集合与顺序；② 906【不在】里面 ——
+            //    锁住未终选案例的后果是「换了一批可比案例，却改不动上一批的明细」，
+            //    而那批明细压根不进本次算式、也不上本次的纸；
+            //    ③ 时间戳与快照【同一个】（oneFreezeSharesOneTimestamp 那条纪律的延伸：
+            //    两个不同的时刻意味着「哪批行为哪次测算冻的」这件事对不上）；
+            //    ④ calculation_id 是本次测算 —— 它是解冻判据的锚，
+            //    写错了会让「那次测算有没有出报告」查到别人的报告上去
+            LocalDateTime frozenAt = captureSnapshot().getFrozenAt();
+            verify(caseAdjustmentMapper).markFrozen(List.of(901L, 902L, 903L, 904L, 905L),
+                    frozenAt, CALCULATION_ID);
+        }
+
+        @Test
+        @DisplayName("🔴🔴 系数为空的那一行【照样锁】：补出来的那个 100 也印在纸上的因素表里")
+        void anEmptyCoefficientRowIsStampedToo() {
+            TenantContextHolder.setTenantId(TENANT_A);
+            stubCategoryWithFactorStep(4);
+            stubLibraryRow(chainLibraryParam());
+            List<QlzgCaseAdjustmentDO> rows = new ArrayList<>(List.of(
+                    adjustment(901L, CASE_ONE, "location_traffic", "103"),
+                    // 🔴 评估师建了行没填数：聚合按「无差异 = 100」补位
+                    adjustment(902L, CASE_ONE, "location_orientation", null),
+                    adjustment(903L, CASE_TWO, "location_traffic", "100"),
+                    adjustment(904L, CASE_TWO, "location_orientation", "98")));
+            stubAdjustments(rows);
+            stubProvenanceAssignsId(4096L);
+            stubSnapshotAssignsId(5001L);
+
+            snapshotService.freeze(new FreezeCommand(CALCULATION_ID, null, SUBJECT_ID,
+                    Set.of(LOCATION_KEY), List.of(chainConfirm()),
+                    caseSorts(CASE_ONE, 1, CASE_TWO, 2)));
+
+            // 前提：补位的那一行在算式里【看不出痕迹】—— C_k = 103 + 100 − 100 = 103，
+            // 与「填了 100」逐字相同（paddingAndOmittingAreArithmeticallyEquivalent 钉的就是这件事）
+            QlzgParamSnapshotDO frozen = captureSnapshot();
+            assertEquals("0.9709", frozen.getFrozenValueJson().get("1"));
+            // 🔴 本用例的主要内容：正因为算式里看不出痕迹，这一行【必须】靠锁来管。
+            //    少了它，评估师在报告定稿之后补上一个 102 → 归档的合计仍是 103、
+            //    而纸上的因素表多出一行 102 → 档案与纸面不再相等，且全程 200 无异常。
+            //    ⚠️ 把 rowIdsToFreeze「优化」成只收进了聚合的那些行，就会在这一条上红
+            verify(caseAdjustmentMapper).markFrozen(List.of(901L, 902L, 903L, 904L),
+                    frozen.getFrozenAt(), CALCULATION_ID);
+        }
+    }
+
     // ==================== changeFrozenValue ====================
 
     @Nested
@@ -831,6 +1158,146 @@ public class QlzgParamSnapshotServiceImplTest extends BaseMockitoUnitTest {
         row.setStatus(QlzgParamDO.STATUS_ENABLED);
         row.setTenantId(TENANT_A);
         return row;
+    }
+
+    /**
+     * 品类形状：{@code scope=PARAM} 两个键（资本化率 + 区位修正系数），
+     * {@code scope=SUBJECT_ATTR} 两个挂在 {@code adj_location} 上的因素项
+     *
+     * <p>🔴 刻意是【两个】PARAM 键：一条聚合出来的、一条照抄参数库的，
+     * 同一次冻结里各产一行快照。只测其一的话，「一律写成 FACTOR_DERIVED」
+     * 与「一律照抄参数库」这两个错法各有一半测不出来 ——
+     * 而后者会让收益法的资本化率也被要求逐案系数，收益法整个跑不了
+     *
+     * @param scale {@code adj_location} 声明的精度；传 {@code null} 用来测「没声明就拒」
+     */
+    private void stubCategoryWithFactorStep(Integer scale) {
+        QlzgSubjectDO subject = new QlzgSubjectDO();
+        subject.setId(SUBJECT_ID);
+        subject.setProjectId(PROJECT_ID);
+        subject.setSubjectName("西湖区某住宅");
+        when(subjectService.validateSubjectExists(SUBJECT_ID)).thenReturn(subject);
+        QlzgProjectDO project = new QlzgProjectDO();
+        project.setId(PROJECT_ID);
+        project.setCategoryCode(CATEGORY);
+        when(projectService.validateProjectExists(PROJECT_ID)).thenReturn(project);
+
+        QlzgParamSchemaItem rate = new QlzgParamSchemaItem();
+        rate.setKey(KEY);
+        rate.setLabel(KEY);
+        rate.setType("DECIMAL");
+        rate.setScope(QlzgParamScopeEnum.PARAM.getScope());
+        QlzgParamSchemaItem chain = new QlzgParamSchemaItem();
+        chain.setKey(LOCATION_KEY);
+        chain.setLabel("区位因素修正系数");
+        chain.setType("DECIMAL");
+        chain.setScope(QlzgParamScopeEnum.PARAM.getScope());
+        chain.setScale(scale);
+        // 🔴 区间来自品类声明，不硬编码：系数从「人填」变成「聚合算出来」之后，
+        //    原先挡在 param_schema 写入校验那一层的 [0.5, 2.0] 已经不在路径上了，
+        //    只有聚合器自己还校它，而它的阈值必须从 schema 读
+        QlzgParamSchemaItem.Range range = new QlzgParamSchemaItem.Range();
+        range.setMin(new BigDecimal("0.5"));
+        range.setMax(new BigDecimal("2.0"));
+        chain.setRange(range);
+        when(categoryService.getParamSchemaItems(CATEGORY, QlzgParamScopeEnum.PARAM))
+                .thenReturn(List.of(rate, chain));
+        when(categoryService.getParamSchemaItems(CATEGORY, QlzgParamScopeEnum.SUBJECT_ATTR))
+                .thenReturn(List.of(factorItem("location_traffic", 1),
+                        factorItem("location_orientation", 2)));
+    }
+
+    private static QlzgParamSchemaItem factorItem(String key, int sort) {
+        QlzgParamSchemaItem item = new QlzgParamSchemaItem();
+        item.setKey(key);
+        item.setLabel(key);
+        item.setType("DECIMAL");
+        item.setScope(QlzgParamScopeEnum.SUBJECT_ATTR.getScope());
+        // 🔴 factorItem() 的判据是 factorGroup 非空白，不是 chainParamKey 非空
+        item.setFactorGroup("LOCATION");
+        item.setFactorSort(sort);
+        item.setChainParamKey(LOCATION_KEY);
+        return item;
+    }
+
+    private static QlzgParamDO chainLibraryParam() {
+        QlzgParamDO row = new QlzgParamDO();
+        row.setId(LOCATION_PARAM_ID);
+        row.setParamKey(LOCATION_KEY);
+        row.setParamName("区位因素修正系数");
+        row.setCategoryCode(CATEGORY);
+        row.setRegionCode(DISTRICT);
+        row.setValueNum(new BigDecimal("1.0000"));
+        row.setSourceType("ORG_INTERNAL");
+        row.setBasis(DERIVED_BASIS);
+        row.setEffectiveUntil(QlzgParamDO.EFFECTIVE_UNTIL_FOREVER);
+        row.setStatus(QlzgParamDO.STATUS_ENABLED);
+        row.setTenantId(TENANT_A);
+        return row;
+    }
+
+    /** 与 {@link #chainLibraryParam()} 逐值相同 → {@code isModified} 为假（未改动那一支） */
+    private static QlzgParamConfirmItem chainConfirm() {
+        return new QlzgParamConfirmItem(LOCATION_KEY, LOCATION_PARAM_ID, true,
+                new BigDecimal("1.0000"), null, null, null, FALLBACK);
+    }
+
+    private void stubAdjustments(List<QlzgCaseAdjustmentDO> rows) {
+        when(caseAdjustmentMapper.selectListBySubjectId(SUBJECT_ID)).thenReturn(rows);
+    }
+
+    /**
+     * 案例一 103 / 100、案例二 100 / 98（临街 / 朝向，逐字照 xlsx）
+     *
+     * <p>合计 = 103 与 98 → 修正系数 = 100 ÷ 103 = 0.9709 与 100 ÷ 98 = 1.0204
+     * （xlsx {@code F106 = 100/F65} 就是这个算式）；代表值 = 两者算术平均 = 0.9957
+     */
+    private static List<QlzgCaseAdjustmentDO> twoCasesOfTwoFactors() {
+        return new ArrayList<>(List.of(
+                adjustment(CASE_ONE, "location_traffic", "103"),
+                adjustment(CASE_ONE, "location_orientation", "100"),
+                adjustment(CASE_TWO, "location_traffic", "100"),
+                adjustment(CASE_TWO, "location_orientation", "98")));
+    }
+
+    private static QlzgCaseAdjustmentDO adjustment(Long caseId, String factorKey, String coefficient) {
+        QlzgCaseAdjustmentDO row = new QlzgCaseAdjustmentDO();
+        row.setSubjectId(SUBJECT_ID);
+        row.setCaseId(caseId);
+        row.setFactorKey(factorKey);
+        row.setCoefficient(coefficient == null ? null : new BigDecimal(coefficient));
+        return row;
+    }
+
+    /**
+     * 带<b>行号</b>的那一份：只有钉「冻结后锁哪些行」的用例需要它
+     *
+     * <p>⚠️ 上面那个无编号的重载刻意保持无编号 —— {@code rowIdsToFreeze} 对
+     * {@code id == null} 的行一律跳过，所以那 8 个既有用例在加锁这一步上
+     * <b>天然不触发</b> {@code markFrozen}。这是好事（它们各钉各的），
+     * 但也意味着「锁」这件事<b>只有</b>本重载参与的那两个用例在看着
+     */
+    private static QlzgCaseAdjustmentDO adjustment(long id, Long caseId, String factorKey,
+                                                   String coefficient) {
+        QlzgCaseAdjustmentDO row = adjustment(caseId, factorKey, coefficient);
+        row.setId(id);
+        return row;
+    }
+
+    /** 给已经造好的那批行按顺序补上行号（{@code twoCasesOfTwoFactors()} 那类夹具用） */
+    private static void withIds(List<QlzgCaseAdjustmentDO> rows, long... ids) {
+        for (int i = 0; i < rows.size() && i < ids.length; i++) {
+            rows.get(i).setId(ids[i]);
+        }
+    }
+
+    /** {@code FreezeCommand#caseSortById} 的形状：caseId → 名次 */
+    private static Map<Long, Integer> caseSorts(Long firstCase, int firstSort,
+                                                Long secondCase, int secondSort) {
+        Map<Long, Integer> sorts = new LinkedHashMap<>();
+        sorts.put(firstCase, firstSort);
+        sorts.put(secondCase, secondSort);
+        return sorts;
     }
 
     private static QlzgParamSnapshotDO snapshotRow(BigDecimal valueNum) {

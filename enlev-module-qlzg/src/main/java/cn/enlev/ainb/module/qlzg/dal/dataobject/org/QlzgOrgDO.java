@@ -2,7 +2,9 @@ package cn.enlev.ainb.module.qlzg.dal.dataobject.org;
 
 import cn.enlev.ainb.framework.tenant.core.db.TenantBaseDO;
 import com.baomidou.mybatisplus.annotation.KeySequence;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -21,6 +23,14 @@ import java.util.Map;
  * 一批全 NULL 的行会让它们把每个机构都判成「查不到资质」，
  * 而那是<b>恒红的闸</b> —— 一个恒红的闸会被下一个人直接关掉，连同它守的那条法规一起。
  *
+ * <h3>🔴 三个 json 列必须有 {@code autoResultMap = true} + {@code JacksonTypeHandler}</h3>
+ * 本类此前是全模块 21 个 DO 里<b>唯一</b>漏掉这两样的（其余 20 个都写着），
+ * 而漏掉的失效方向不是「读不到」是「读就炸」：没有 typeHandler 时 MyBatis 按 JDBC 列类型
+ * 选 {@code StringTypeHandler}，把一段 JSON 文本往 {@code List<String>} 字段上塞，
+ * 抛 {@code IllegalArgumentException}。今天不发作只因为 {@code qlzg_org} <b>一行都没有</b>
+ * （见上面「查不到行是正常状态」那一段）—— 第一份种子数据一进去，
+ * 读它的 {@code QlzgRuleFactLoader}（R04 要 {@code reportNoPattern}）就会连带炸掉整个复核。
+ *
  * <h3>⚠️ 三个 json 列按本仓惯例保真存原文（{@code String}）还是类型化？</h3>
  * {@link #securitiesFilingScope} 与 {@link #styleProfile} 是 {@code List}/{@code Map}，
  * 因为它们的<b>写入方也在本仓</b>（I5-e 的机构内控配置页），两端一起改，不存在
@@ -32,7 +42,7 @@ import java.util.Map;
  *
  * @author 走进新时代
  */
-@TableName("qlzg_org")
+@TableName(value = "qlzg_org", autoResultMap = true)
 @KeySequence("qlzg_org_seq")
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -88,6 +98,7 @@ public class QlzgOrgDO extends TenantBaseDO {
     /**
      * 备案范围（可从事的证券业务类型）
      */
+    @TableField(typeHandler = JacksonTypeHandler.class)
     private List<String> securitiesFilingScope;
 
     /**
@@ -106,6 +117,7 @@ public class QlzgOrgDO extends TenantBaseDO {
     /**
      * 文风画像（成文期用）
      */
+    @TableField(typeHandler = JacksonTypeHandler.class)
     private Map<String, Object> styleProfile;
 
     /**
@@ -113,6 +125,7 @@ public class QlzgOrgDO extends TenantBaseDO {
      *
      * <p>⚠️ 它是§11.3.1 四维回退里<b>机构</b>那一级，优先级低于项目级、高于品类级
      */
+    @TableField(typeHandler = JacksonTypeHandler.class)
     private Map<String, Object> defaultParams;
 
     /**

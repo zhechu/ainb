@@ -3,14 +3,19 @@ package cn.enlev.ainb.module.qlzg.service.param;
 import cn.enlev.ainb.framework.security.core.util.SecurityFrameworkUtils;
 import cn.enlev.ainb.framework.tenant.core.context.TenantContextHolder;
 import cn.enlev.ainb.module.qlzg.controller.admin.param.vo.QlzgParamSnapshotChangeReqVO;
+import cn.enlev.ainb.module.qlzg.dal.dataobject.caseinfo.QlzgCaseAdjustmentDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.param.QlzgParamDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.param.QlzgParamSnapshotDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.project.QlzgProjectDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.subject.QlzgSubjectDO;
 import cn.enlev.ainb.module.qlzg.dal.mysql.calculation.QlzgCalculationMapper;
+import cn.enlev.ainb.module.qlzg.dal.mysql.caseinfo.QlzgCaseAdjustmentMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.param.QlzgParamSnapshotMapper;
+import cn.enlev.ainb.module.qlzg.engine.valuation.QlzgCalcNumbers;
+import cn.enlev.ainb.module.qlzg.engine.valuation.QlzgFactorAggregator;
 import cn.enlev.ainb.module.qlzg.enums.QlzgParamScopeEnum;
+import cn.enlev.ainb.module.qlzg.enums.QlzgParamSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgProvenanceSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgCategoryService;
 import cn.enlev.ainb.module.qlzg.service.category.QlzgParamSchemaItem;
@@ -28,16 +33,17 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 import static cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.enlev.ainb.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
+import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.CASE_ADJUSTMENT_AGGREGATE_INVALID;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_ITEM_UNKNOWN;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_MODIFY_REASON_REQUIRED;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_CONFIRM_REQUIRED;
@@ -75,6 +81,25 @@ import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.PARAM_VALUE_REQ
  * 一条 PARAM 行显示出一句谁也没要求过的署名文本。
  * {@code published_by} 写进 {@code snapshot_text}，那里是自由文本的自我证明。
  *
+ * <h3>🔴 {@code adj_*} 那五行的值是<b>聚合出来的</b>，聚合就在本类里做</h3>
+ * 见接口注释同名那一段。落在本类的三条实现纪律：
+ * <ol>
+ *   <li><b>聚合器是 {@code engine/valuation/QlzgFactorAggregator}</b>，不是这里再写一遍算式。
+ *       它的输出直接进指纹，所以它被 {@code QlzgCalcPathDisciplineGuardTest} 管着
+ *       （禁 {@code double}、禁浮点字面量、禁 {@code HashMap}、禁 {@code .setScale(数字)}）；
+ *       本类在 {@code service/param}，<b>不在</b>那个扫描域里 ——
+ *       算式写在这里就没人看着了；</li>
+ *   <li><b>项集取自 {@code param_schema} 的声明，不取自查到的行</b>：缺项补
+ *       {@link QlzgFactorAggregator#NO_DIFFERENCE}，孤儿行（{@code factor_key} 已不在
+ *       schema 里的明细）因此进不来。后果被
+ *       {@code QlzgFactorAggregatorTest#orphanRowWouldSilentlyShiftTheTotal} 钉着
+ *       （类别合计 102 → 132、修正系数 0.9804 → 0.7576，评估值低约 23%，
+ *       而两个值都在 {@code range [0.5, 2.0]} 之内，区间校验拦不住）；</li>
+ *   <li>🔴 <b>没有因素明细时逐字退回旧行为</b>：{@code source_type} 仍抄参数库、
+ *       {@code frozen_value_json} 仍为 null。收益法 / 成本法与全部存量参数走这一支，
+ *       于是 {@code FrozenParam#canonicalValue()} 的字节不变、存量档案的指纹不漂。</li>
+ * </ol>
+ *
  * @author 走进新时代
  */
 @Service
@@ -105,6 +130,25 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
 
     @Resource
     private QlzgCalculationMapper calculationMapper;
+
+    /**
+     * 🔴 值<b>只读不写</b>：因素明细的写入口在 {@code QlzgCaseAdjustmentService}（录入页），
+     * 本类只在冻结那一刻把它聚合进 {@code frozen_value_json}。
+     * 一次冻结读一遍全标的的明细（住宅品类 212 行），不按案例、也不按修正步分次查 ——
+     * 3 案例 × 5 步是 15 次往返，而分次查还会读到「半新半旧」的中间态
+     *
+     * <p>⚠️ 唯一的写入是 {@link #stampFrozenAdjustments}，而它写的是<b>锁</b>不是值
+     * （{@code frozen_at} / {@code calculation_id} 两列）：
+     * 「聚合出系数」与「锁死这批行」必须是同一次动作 ——
+     * 少了后者，{@code frozen_at} 全仓没有写入方、恒为 NULL，
+     * {@code QlzgCaseAdjustmentDO#getFrozenAt()} 那句「非空即不可变」永远不成立，
+     * 录入侧的冻结闸恒开：评估师在报告定稿之后还能改纸上那张因素表里的任何一个数，
+     * 改完全程 200 无异常，而归档的 {@code input_snapshot} 与纸面从此对不上。
+     * 所以这条写入<b>不能</b>挪到录入侧（那时还不知道哪次测算会出报告），
+     * 也不能挪进事务之外。
+     */
+    @Resource
+    private QlzgCaseAdjustmentMapper caseAdjustmentMapper;
 
     @Resource
     private QlzgSubjectService subjectService;
@@ -149,9 +193,15 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         LocalDateTime frozenAt = LocalDateTime.now();
 
         QlzgSubjectDO subject = subjectService.validateSubjectExists(command.subjectId());
-        Set<String> declaredKeys = declaredParamKeys(subject);
-        Map<String, QlzgParamConfirmItem> byKey = validateItems(items, declaredKeys, subject);
+        String categoryCode = categoryCodeOf(subject);
+        // 🔴 param_schema 读【两遍】而不是取 scope=null 的一遍：
+        //    这一遍只要 scope=PARAM（参数键清单 + adj_* 的 scale/range），
+        //    因素项是 scope=SUBJECT_ATTR，只在真的终选了案例时才读（见 buildFactorPlan）。
+        //    收益法 / 成本法与全部存量单测因此不会多一次 JSON 解析
+        Map<String, QlzgParamSchemaItem> paramItems = paramItemsByKey(categoryCode);
+        Map<String, QlzgParamConfirmItem> byKey = validateItems(items, paramItems.keySet(), subject);
         validateRequiredKeysConfirmed(requiredKeys, byKey);
+        FactorPlan factorPlan = buildFactorPlan(command, categoryCode, paramItems);
 
         List<Long> snapshotIds = new ArrayList<>(items.size());
         for (QlzgParamConfirmItem item : items) {
@@ -161,11 +211,35 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
                 //    比不冻更坏 —— 它在档案里与确认过的行长得一模一样
                 continue;
             }
-            snapshotIds.add(freezeOne(item, command, tenantId, loginUserId, frozenAt));
+            snapshotIds.add(freezeOne(item, command, tenantId, loginUserId, frozenAt, factorPlan));
         }
-        log.info("[freeze][测算({}) 标的({}) 冻结 {} 条口径，提交 {} 条]",
-                command.calculationId(), command.subjectId(), snapshotIds.size(), items.size());
+        stampFrozenAdjustments(factorPlan, frozenAt, command.calculationId());
+        log.info("[freeze][测算({}) 标的({}) 冻结 {} 条口径，提交 {} 条，其中逐案聚合 {} 步]",
+                command.calculationId(), command.subjectId(), snapshotIds.size(), items.size(),
+                factorPlan.stepsByParamKey().size());
         return snapshotIds;
+    }
+
+    /**
+     * 🔴 冻结成功后把因素明细锁上 —— 少这一步，{@code qlzg_case_adjustment.frozen_at}
+     * 全仓<b>没有任何写入方</b>，于是它恒为 NULL、
+     * {@code QlzgCaseAdjustmentDO#getFrozenAt()} 那句「非空即不可变」永远不成立，
+     * 而录入侧的冻结闸判的正是它：<b>闸恒开</b>，
+     * 评估师在报告定稿之后还能改纸上那张因素表里的任何一个数，
+     * 改完全程 200 无异常，而归档的 {@code input_snapshot} 与纸面从此对不上。
+     *
+     * <p>⚠️ 放在<b>循环之后</b>：{@code freezeOne} 会抛（改了派生值、聚合非法……），
+     * 而本方法是 {@code @Transactional} 的，抛了会一起回滚 ——
+     * 顺序本身不影响正确性，放后面只是为了让「先有快照、再锁明细」这件事
+     * 在读代码时与它发生的顺序一致
+     */
+    private void stampFrozenAdjustments(FactorPlan plan, LocalDateTime frozenAt, Long calculationId) {
+        if (plan.isEmpty() || plan.rowIdsToFreeze().isEmpty()) {
+            return;
+        }
+        int stamped = caseAdjustmentMapper.markFrozen(plan.rowIdsToFreeze(), frozenAt, calculationId);
+        log.info("[freeze][测算({}) 锁定 {} 行因素明细（本次共 {} 行在范围内，其余早已冻过）]",
+                calculationId, stamped, plan.rowIdsToFreeze().size());
     }
 
     @Override
@@ -267,9 +341,14 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
 
     /**
      * 冻一条：先写溯源、再写快照，两步在同一个事务里
+     *
+     * @param factorPlan 因素聚合计划，见 {@link #buildFactorPlan}。
+     *                   🔴 它<b>命中</b>当前键时，这一行的三个值列与 {@code source_type}
+     *                   全部由聚合结果决定，参数库里那一行的 {@code value_num} 与
+     *                   {@code source_type} <b>都不进快照</b>
      */
     private Long freezeOne(QlzgParamConfirmItem item, FreezeCommand command, Long tenantId,
-                           Long loginUserId, LocalDateTime frozenAt) {
+                           Long loginUserId, LocalDateTime frozenAt, FactorPlan factorPlan) {
         QlzgParamDO param = paramMapper.selectVisibleById(tenantId, item.paramId());
         if (param == null) {
             // 🔴 刻意用 selectVisibleById 而不是 selectById：平台级参数的 tenant_id 是 NULL，
@@ -286,12 +365,38 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         }
 
         boolean modified = isModified(param, item);
+        // 🔴 聚合【先】做，它决定这一行的值、来源类型与依据
+        DerivedCoefficients derived = factorPlan.isEmpty()
+                ? null : aggregate(item.paramKey(), factorPlan);
+        if (derived != null && modified) {
+            // 🔴 抛错而不是「收下理由、然后照旧用聚合值」：后者会让评估师以为
+            //    他手填的那个数生效了，而纸面上印的还是那张 53 行的因素明细表 ——
+            //    表上的数与算式用的数就此分叉，且两处在同一份报告里、看着像同一个数
+            throw invalidParamException("参数「" + item.paramKey() + "」的值由 "
+                    + derived.factorCount() + " 项因素系数逐案聚合得出（算式：类别合计 = Σ系数 − (项数 − 1) × 100，"
+                    + "修正系数 = 100 ÷ 合计），不能在参数确认页直接改。"
+                    + "要调整请去「因素明细」页改对应案例的系数");
+        }
+
         // 🔴 未改动时冻【库里】的那一份值，不是调用方传上来的那一份：
         //    0.06 与 0.0600 是 equals 不等、compareTo 相等的两个值，
         //    而 D5 比的是 JSON 序列化哈希，标度差一位就红
         BigDecimal valueNum = modified ? item.valueNum() : param.getValueNum();
         String valueStr = truncate(modified ? item.valueStr() : param.getValueStr(), FROZEN_STR_MAX);
         Map<String, Object> valueJson = modified ? item.valueJson() : param.getValueJson();
+        String sourceType = param.getSourceType();
+        if (derived != null) {
+            // 🔴🔴 三个值列与 source_type 一起换。source_type 这一处是全部差别所在：
+            //    它是 MarketComparisonMethod 那个【响的】回退判据，
+            //    照抄参数库的话判据恒假 → 取不到逐案系数就静默回落到代表值 →
+            //    三个案例共用一个系数、比准价格接近但不等、报告照出、全程 200 无异常
+            valueNum = QlzgFactorAggregator.representative(derived.perCase(), derived.scale());
+            // 🔴 文本值一律置空：这一行现在是数值型的逐案系数，
+            //    留着参数库里那个 str 会让「值的形状」在归档里自相矛盾
+            valueStr = null;
+            valueJson = derived.bySort();
+            sourceType = QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType();
+        }
         if (valueNum == null && valueStr == null && (valueJson == null || valueJson.isEmpty())) {
             throw exception(PARAM_VALUE_REQUIRED, item.paramKey());
         }
@@ -302,6 +407,9 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         String basis = modified
                 ? appendModifyReason(param.getBasis(), item.modifyReason())
                 : truncate(param.getBasis(), BASIS_MAX);
+        if (derived != null) {
+            basis = truncate(appendDerivedNote(basis, derived), BASIS_MAX);
+        }
 
         // 🔴 溯源行【先】写、快照【后】写，理由见类注释第二段。
         //    provenanceService.create 自己不开事务，它就在本方法所在的那个事务里
@@ -331,7 +439,7 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         snapshot.setFrozenValueNum(valueNum);
         snapshot.setFrozenValueStr(valueStr);
         snapshot.setFrozenValueJson(valueJson);
-        snapshot.setSourceType(param.getSourceType());
+        snapshot.setSourceType(sourceType);
         snapshot.setBasis(basis);
         snapshot.setFrozenAt(frozenAt);
         snapshot.setFrozenBy(loginUserId);
@@ -441,22 +549,338 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         }
     }
 
-    // ========== 文本 ==========
+    // ========== 品类口径 ==========
 
     /**
-     * 品类 {@code param_schema}（{@code scope=PARAM}）声明过的键集合
+     * 标的所属项目的品类码
      */
-    private Set<String> declaredParamKeys(QlzgSubjectDO subject) {
+    private String categoryCodeOf(QlzgSubjectDO subject) {
         QlzgProjectDO project = projectService.validateProjectExists(subject.getProjectId());
         String categoryCode = project.getCategoryCode();
         if (!StringUtils.hasText(categoryCode)) {
             throw invalidParamException("标的「" + subjectLabel(subject) + "」所属项目还没有品类码，"
                     + "于是没有 param_schema 可以校验参数键");
         }
-        return categoryService.getParamSchemaItems(categoryCode, QlzgParamScopeEnum.PARAM).stream()
-                .map(QlzgParamSchemaItem::getKey)
-                .collect(Collectors.toSet());
+        return categoryCode;
     }
+
+    /**
+     * 品类 {@code param_schema}（{@code scope=PARAM}）声明过的键 → 那一项
+     *
+     * <p>🔴 返回<b>项</b>而不是键集合：{@code adj_*} 那五项声明的 {@code scale} 与
+     * {@code range} 正是聚合器的两个入参（精度与合法区间），
+     * 只留键集合的话这两个值还得再解析一遍 schema 才拿得到
+     */
+    private Map<String, QlzgParamSchemaItem> paramItemsByKey(String categoryCode) {
+        Map<String, QlzgParamSchemaItem> items = new LinkedHashMap<>();
+        for (QlzgParamSchemaItem item : categoryService
+                .getParamSchemaItems(categoryCode, QlzgParamScopeEnum.PARAM)) {
+            items.putIfAbsent(item.getKey(), item);
+        }
+        return items;
+    }
+
+    // ========== 因素聚合 ==========
+
+    /**
+     * 装配「哪些参数键由因素明细聚合得出」与「每个终选案例的因素系数」
+     *
+     * <p>🔴 四个条件全部满足才走聚合，少一个就<b>逐字退回</b>今天的行为
+     * （{@code source_type} 抄参数库、{@code frozen_value_json} 为 null）：
+     * ① 终选了案例；② 品类声明了因素项；③ 那些因素项指向的 {@code adj_*} 键
+     * 在 {@code scope=PARAM} 里存在；④ 终选的案例在 {@code qlzg_case_adjustment} 里有明细。
+     * ①③④ 各自记一条 WARN —— 它们的失效方向都是「静默用一个标量当逐案系数」。
+     */
+    private FactorPlan buildFactorPlan(FreezeCommand command, String categoryCode,
+                                       Map<String, QlzgParamSchemaItem> paramItems) {
+        Map<Long, Integer> caseSortById = orderedCaseSorts(command.caseSortById());
+        if (caseSortById.isEmpty()) {
+            // 收益法 / 成本法：没有案例就没有逐案系数，这不是配置问题，不 WARN
+            return FactorPlan.EMPTY;
+        }
+        List<QlzgParamSchemaItem> factorItems = categoryService
+                .getParamSchemaItems(categoryCode, QlzgParamScopeEnum.SUBJECT_ATTR).stream()
+                .filter(QlzgParamSchemaItem::factorItem)
+                .toList();
+        if (factorItems.isEmpty()) {
+            // 品类还没配因素模型（脚本 36 之前的形状），同样是合法状态
+            return FactorPlan.EMPTY;
+        }
+        // 🔴 按 chain_param_key 归组，不是按 factor_group：九个显示分组映射到五步修正链
+        //    （区位四组都归 adj_location、LAND 与 BUILDING 都归 adj_physical），
+        //    聚合一律按【步】做，见 FactorStep
+        Map<String, List<QlzgParamSchemaItem>> grouped = new LinkedHashMap<>();
+        for (QlzgParamSchemaItem item : factorItems) {
+            grouped.computeIfAbsent(item.getChainParamKey(), key -> new ArrayList<>()).add(item);
+        }
+        Map<String, FactorStep> steps = new LinkedHashMap<>();
+        grouped.forEach((chainKey, group) -> {
+            QlzgParamSchemaItem chainItem = paramItems.get(chainKey);
+            if (chainItem == null) {
+                log.warn("[buildFactorPlan][品类({}) 有 {} 个因素项声明 chain_param_key=「{}」，"
+                                + "而 scope=PARAM 里没有这一项 —— 聚合出来的系数没有任何键能装它，已跳过]",
+                        categoryCode, group.size(), chainKey);
+                return;
+            }
+            steps.put(chainKey, new FactorStep(chainItem, orderedFactorKeys(group)));
+        });
+        if (steps.isEmpty()) {
+            return FactorPlan.EMPTY;
+        }
+        // 🔴 一次读全，两处用：聚合要的系数、以及冻结后要盖时间戳的行号。
+        //    分两次查的话两次结果可能不同（中间有人改了一格），
+        //    于是「冻进去的系数」与「锁死的那批行」不是同一批
+        List<QlzgCaseAdjustmentDO> rows =
+                caseAdjustmentMapper.selectListBySubjectId(command.subjectId());
+        Map<Long, Map<String, BigDecimal>> coefficients =
+                loadCoefficients(rows, caseSortById, command.calculationId());
+        if (coefficients.isEmpty()) {
+            log.warn("[buildFactorPlan][测算({}) 标的({}) 终选了 {} 个案例、品类声明了 {} 步因素修正，"
+                            + "而 qlzg_case_adjustment 里一条明细都没有 —— 本次冻结退回参数库的标量值。"
+                            + "后果是响的：这几个 adj_* 的 source_type 不会是 FACTOR_DERIVED，"
+                            + "于是引擎不要求逐案系数，几个案例会共用参数库里那一个数]",
+                    command.calculationId(), command.subjectId(), caseSortById.size(), steps.size());
+            return FactorPlan.EMPTY;
+        }
+        return new FactorPlan(steps, caseSortById, coefficients, rowIdsToFreeze(rows, caseSortById));
+    }
+
+    /**
+     * 冻结之后要<b>锁死</b>的那些明细行
+     *
+     * <p>🔴 收两类：① 被终选的案例的全部行（含系数为空的那些 ——
+     * 空系数按「无差异 = 100」补进合计，而补出来的那个 100 一样印在纸上的因素表里，
+     * 事后填上一个 102 就让档案与纸面不再相等）；② {@code case_id = 0} 的
+     * <b>估价对象自身</b>那一列 —— 它不参与聚合（{@link #loadCoefficients} 会跳过它），
+     * 但它是因素表最左边那两列，改了它纸就变了。
+     *
+     * <p>⚠️ <b>不</b>收没被终选的案例：那些行不进本次算式、也不上本次的纸，
+     * 锁住它们的后果是「评估师换了一批可比案例，却改不动上一批的明细」。
+     * 而它们若在下一次测算里被终选，那时自然会被那一次的冻结锁上
+     */
+    private static List<Long> rowIdsToFreeze(List<QlzgCaseAdjustmentDO> rows,
+                                             Map<Long, Integer> caseSortById) {
+        List<Long> ids = new ArrayList<>(rows.size());
+        for (QlzgCaseAdjustmentDO row : rows) {
+            if (row.getId() == null) {
+                continue;
+            }
+            Long caseId = row.getCaseId();
+            if (QlzgCaseAdjustmentDO.SUBJECT_SELF.equals(caseId) || caseSortById.containsKey(caseId)) {
+                ids.add(row.getId());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 把调用方给的 {@code caseId → 名次} 归一成<b>按名次升序</b>的 {@code LinkedHashMap}
+     *
+     * <p>🔴 归一而不是照收：名次为 null 的项被丢掉，于是引擎在
+     * {@code requirePerCaseCoefficients} 上<b>响地</b>拦下
+     * （{@code CALCULATION_CASE_COEFFICIENT_MISSING}），而不是把 {@code "null"}
+     * 当成一个名次写进 {@code frozen_value_json} 的键里 —— 后者读回来解析不成整数，
+     * 会被 {@code perCaseCoefficients} 跳过并记 WARN，绕一圈才到同一个地方
+     *
+     * <p>⚠️ 排序是为了「归档文本能对着纸面读」（案例一 / 二 / 三），
+     * <b>不是</b>为了指纹：{@code QlzgCalcNumbers#canonicalJson} 自己按名次重排
+     */
+    private static Map<Long, Integer> orderedCaseSorts(Map<Long, Integer> source) {
+        if (source == null || source.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, Integer> ordered = new LinkedHashMap<>(source.size() * 2);
+        source.entrySet().stream()
+                .filter(entry -> entry.getKey() != null && entry.getValue() != null)
+                .sorted(Map.Entry.comparingByValue())
+                .forEach(entry -> ordered.put(entry.getKey(), entry.getValue()));
+        return ordered;
+    }
+
+    /**
+     * 一步修正链下<b>声明的</b>因素键，按（显示分组、组内序、键）升序
+     *
+     * <p>🔴 排序而不是照 schema 的声明顺序：合计是加法、可交换，所以顺序<b>不影响结果</b>，
+     * 但它影响「报告的因素表印的行」与「聚合收的项」是不是同一个<b>有序</b>集合。
+     * 而 {@code param_schema} 是机构可改的 JSON，声明顺序没有任何约束
+     */
+    private static List<String> orderedFactorKeys(List<QlzgParamSchemaItem> group) {
+        return group.stream()
+                .sorted(Comparator
+                        .comparing(QlzgParamSchemaItem::getFactorGroup,
+                                Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(QlzgParamSchemaItem::getFactorSort,
+                                Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(QlzgParamSchemaItem::getKey,
+                                Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(QlzgParamSchemaItem::getKey)
+                .toList();
+    }
+
+    /**
+     * 一次冻结要用的因素系数：{@code caseId → (factorKey → 系数)}
+     *
+     * <p>🔴 入参是<b>已经查回来的</b>那批行，不在这里查库：调用方还要用同一批行
+     * 算出「冻结后要锁死哪些行」（{@link #rowIdsToFreeze}），
+     * 查两次的话两次结果可能不同（中间有人改了一格）
+     *
+     * <p>三种行被丢掉：
+     * ① {@code case_id = 0} 的【估价对象自身】那一列 —— 它只有取值没有系数，
+     * 收进来等于凭空多出一个案例；② 没被终选的案例；③ 系数为空的项
+     * （由 {@link #aggregate} 按「无差异 = 100」补位）
+     */
+    private Map<Long, Map<String, BigDecimal>> loadCoefficients(List<QlzgCaseAdjustmentDO> rows,
+                                                                Map<Long, Integer> caseSortById,
+                                                                Long calculationId) {
+        if (rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, Map<String, BigDecimal>> result = new LinkedHashMap<>();
+        for (QlzgCaseAdjustmentDO row : rows) {
+            Long caseId = row.getCaseId();
+            if (QlzgCaseAdjustmentDO.SUBJECT_SELF.equals(caseId) || !caseSortById.containsKey(caseId)) {
+                continue;
+            }
+            if (row.getCoefficient() == null) {
+                continue;
+            }
+            result.computeIfAbsent(caseId, key -> new LinkedHashMap<>())
+                    .put(row.getFactorKey(), row.getCoefficient());
+        }
+        for (Map.Entry<Long, Integer> slot : caseSortById.entrySet()) {
+            if (!result.containsKey(slot.getKey())) {
+                log.warn("[loadCoefficients][测算({}) 案例({})（名次 {}）在 qlzg_case_adjustment 里"
+                                + "一条明细都没有，它的修正系数会按「全无差异」聚合成 1.0000 —— "
+                                + "这与「录了全部项、每项都判无差异」在库里长得一模一样，只能靠这条 WARN 区分]",
+                        calculationId, slot.getKey(), slot.getValue());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 聚合一步修正链：逐案算类别合计，再算修正系数
+     *
+     * @return 该键<b>不是</b>因素驱动的修正步时返回 {@code null}，走参数库那一支
+     */
+    private DerivedCoefficients aggregate(String paramKey, FactorPlan plan) {
+        FactorStep step = plan.stepsByParamKey().get(paramKey);
+        if (step == null) {
+            return null;
+        }
+        Integer declaredScale = step.chainItem().getScale();
+        if (declaredScale == null) {
+            // 🔴 抛而不是兜一个默认精度：兜出来的系数是个看起来正常的数，
+            //    而「这一步该保留几位小数」没有任何人决定过 ——
+            //    于是手填路径与聚合路径给出不同的数，两处都「对」
+            throw exception(CASE_ADJUSTMENT_AGGREGATE_INVALID, stepLabel(step), "-",
+                    "品类没有为这一步声明 scale，聚合出来的系数该保留几位小数没有任何人决定过");
+        }
+        QlzgParamSchemaItem.Range range = step.chainItem().getRange();
+        BigDecimal min = range == null ? null : range.getMin();
+        BigDecimal max = range == null ? null : range.getMax();
+
+        Map<String, Object> bySort = new LinkedHashMap<>(plan.caseSortById().size() * 2);
+        List<BigDecimal> perCase = new ArrayList<>(plan.caseSortById().size());
+        for (Map.Entry<Long, Integer> slot : plan.caseSortById().entrySet()) {
+            Map<String, BigDecimal> caseCoefficients = plan.coefficientsByCaseId().get(slot.getKey());
+            // 🔴 项集取自【声明】：缺项补 100（无差异），孤儿行因此进不来。
+            //    补位与不补位在算术上等价（C_k = 100 + Σ(c_f − 100)，而 100 的偏离量是 0），
+            //    补位的价值在【项集】上 —— 报告的因素表要印这一行
+            List<BigDecimal> coefficients = new ArrayList<>(step.factorKeys().size());
+            for (String factorKey : step.factorKeys()) {
+                BigDecimal coefficient =
+                        caseCoefficients == null ? null : caseCoefficients.get(factorKey);
+                coefficients.add(coefficient == null ? QlzgFactorAggregator.NO_DIFFERENCE : coefficient);
+            }
+            BigDecimal total = QlzgFactorAggregator.categoryTotal(coefficients, stepLabel(step));
+            BigDecimal coefficient = QlzgFactorAggregator.coefficient(
+                    total, stepLabel(step), declaredScale, min, max);
+            // 🔴 值存【字符串】：Jackson 从 json 列反序列化 0.9709 出来的是 Double，
+            //    而计算路径禁 double（QlzgCalcPathDisciplineGuardTest）——
+            //    存字符串之后引擎那侧只能走 new BigDecimal(text)
+            bySort.put(String.valueOf(slot.getValue()), QlzgCalcNumbers.plain(coefficient));
+            perCase.add(coefficient);
+        }
+        return new DerivedCoefficients(bySort, perCase, declaredScale, step.factorKeys().size());
+    }
+
+    /** 报错与依据文案里的类别名：品类声明的 label，没声明就退回键 */
+    private static String stepLabel(FactorStep step) {
+        return StringUtils.hasText(step.chainItem().getLabel())
+                ? step.chainItem().getLabel() : step.chainItem().getKey();
+    }
+
+    /**
+     * 在依据文本后面追加「这个数是聚合出来的」那一句
+     *
+     * <p>🔴 追加而不是替换（与 {@link #appendModifyReason} 同一条理由）：
+     * {@code basis} 是 R25「取价依据」与 R36 读的地方，而聚合<b>不取代</b>依据 ——
+     * 53 项系数各自的 {@code judgement_note} 才是依据，这一句只说明这个数怎么来的。
+     *
+     * <p>⚠️ 逐案的具体数值<b>不</b>写进 basis：它们已经在 {@code frozen_value_json}
+     * 与 {@code snapshot_text} 里了。写三遍的话改一处就会与另两处不一致，
+     * 而三处都在同一份档案里
+     */
+    private static String appendDerivedNote(String basis, DerivedCoefficients derived) {
+        String head = StringUtils.hasText(basis) ? basis : "（参数库未填依据）";
+        return head + "；【本值由 " + derived.factorCount() + " 项因素系数逐案聚合得出，"
+                + "算式：类别合计 = Σ系数 − (项数 − 1) × 100，修正系数 = 100 ÷ 合计；"
+                + "此处存的是各案例系数的算术平均（代表值），逐案值见 frozen_value_json】";
+    }
+
+    /**
+     * 一次冻结的因素聚合计划
+     *
+     * @param stepsByParamKey      {@code adj_*} 键 → 那一步的聚合口径
+     * @param caseSortById         终选案例 {@code caseId → 名次}，按名次升序
+     * @param coefficientsByCaseId {@code caseId → (factorKey → 系数)}，只含终选的案例
+     * @param rowIdsToFreeze       冻结成功后要盖时间戳的明细行号，见 {@link #rowIdsToFreeze}
+     */
+    private record FactorPlan(Map<String, FactorStep> stepsByParamKey,
+                              Map<Long, Integer> caseSortById,
+                              Map<Long, Map<String, BigDecimal>> coefficientsByCaseId,
+                              List<Long> rowIdsToFreeze) {
+
+        /** 没有因素模型（收益法 / 成本法 / 品类还没配 / 一条明细都没录）时的空计划 */
+        static final FactorPlan EMPTY = new FactorPlan(
+                Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(),
+                Collections.emptyList());
+
+        boolean isEmpty() {
+            return stepsByParamKey.isEmpty();
+        }
+    }
+
+    /**
+     * 一步修正链的聚合口径
+     *
+     * @param chainItem  品类 {@code param_schema} 里那个 {@code adj_*} 项，
+     *                   提供 {@code scale} 与 {@code range}
+     *                   （🔴 阈值从品类读，不硬编码：机构改区间不该要发版）
+     * @param factorKeys 这一步<b>声明的</b>因素键，已排序。
+     *                   🔴 是<b>跨显示分组合并后</b>的项集：六个分组映射到五步修正链，
+     *                   {@code LAND} 与 {@code BUILDING} 都归 {@code adj_physical}。
+     *                   按分组各算一个合计的话，实物修正会被<b>施加两次</b>
+     *                   （两个 ChainStep 各带一个系数），而连乘积仍在 R34 的
+     *                   {@code [0.6, 1.6]} 之内 —— 不报错，只是评估值偏低约 4%
+     */
+    private record FactorStep(QlzgParamSchemaItem chainItem, List<String> factorKeys) {
+    }
+
+    /**
+     * 一步修正链的聚合结果
+     *
+     * @param bySort      {@code 名次 → 该案例的修正系数}，值是<b>字符串</b>，见 {@link #aggregate}
+     * @param perCase     同一批系数按名次升序的清单，用来求代表值
+     * @param scale       品类声明的精度
+     * @param factorCount 声明的因素项数，写进报错与依据文本
+     */
+    private record DerivedCoefficients(Map<String, Object> bySort, List<BigDecimal> perCase,
+                                       int scale, int factorCount) {
+    }
+
+    // ========== 文本 ==========
 
     private static String subjectLabel(QlzgSubjectDO subject) {
         return StringUtils.hasText(subject.getSubjectName())
@@ -512,14 +936,67 @@ public class QlzgParamSnapshotServiceImpl implements QlzgParamSnapshotService {
         return sb.toString();
     }
 
+    /**
+     * 一个冻结值的可读形式
+     *
+     * <p>🔴 数值与复合值<b>同时</b>存在时两个都写：那是 FACTOR_DERIVED 那一行的形状
+     * （num 是代表值、json 是逐案系数），而只印代表值的话归档文本会说
+     * 「区位因素修正系数 = 0.9938」—— 一个在整条算式里<b>从来没被用过</b>的数。
+     * 三年后翻档案的人拿它去对纸面上的 100/103、100/101、100/98，一个都对不上，
+     * 而 {@code snapshot_text} 存在的全部理由就是「不 join 任何表也能自证」
+     *
+     * <p>⚠️ 逐案那段走 {@link QlzgCalcNumbers#canonicalJson}，不用 {@code Map#toString}：
+     * 后者按 Map 的遍历顺序印，而 {@code frozen_value_json} 读回来的键序是 MySQL 重排过的
+     */
     private static String describeValue(BigDecimal valueNum, String valueStr, Map<String, Object> valueJson) {
+        String base;
         if (valueNum != null) {
-            return valueNum.toPlainString();
+            base = valueNum.toPlainString();
+        } else if (valueStr != null) {
+            base = valueStr;
+        } else {
+            base = valueJson == null || valueJson.isEmpty() ? "（空）" : valueJson.toString();
         }
-        if (valueStr != null) {
-            return valueStr;
+        if (valueNum == null || valueJson == null || valueJson.isEmpty()) {
+            return base;
         }
-        return valueJson == null ? "（空）" : valueJson.toString();
+        String perCase = QlzgCalcNumbers.canonicalJson(perCaseOf(valueJson));
+        return perCase == null ? base : base + "；逐案（名次 → 系数）=" + perCase;
+    }
+
+    /**
+     * 复合值里的逐案系数：{@code "1" → "0.9709"} 解析成 {@code 1 → 0.9709}
+     *
+     * <p>🔴 认不出来的项<b>跳过</b>不抛：这个 Map 在「未改动」那一支来自库里、
+     * 在「改动」那一支来自用户提交的请求体，形状不受本类控制，
+     * 而这里只是在拼一段给人读的文本 —— 为一段文本把整次冻结回滚是本末倒置
+     */
+    private static Map<Integer, BigDecimal> perCaseOf(Map<String, Object> valueJson) {
+        Map<Integer, BigDecimal> parsed = new LinkedHashMap<>(valueJson.size() * 2);
+        valueJson.forEach((key, value) -> {
+            Integer sort = parseSortKey(key);
+            if (sort == null || value == null) {
+                return;
+            }
+            try {
+                parsed.put(sort, new BigDecimal(String.valueOf(value)));
+            } catch (NumberFormatException ignored) {
+                // 不是数值的项不进逐案那段文本，其余项照印
+            }
+        });
+        return parsed;
+    }
+
+    /** 案例名次的解析；不是整数一律返回 {@code null}（🔴 不兜成 0，兜了就会与真实名次 0 混淆） */
+    private static Integer parseSortKey(String text) {
+        if (!StringUtils.hasText(text)) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(text.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**

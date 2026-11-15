@@ -9,6 +9,7 @@ DELETE FROM "qlzg_report";
 DELETE FROM "qlzg_calc_result";
 DELETE FROM "qlzg_calculation";
 DELETE FROM "qlzg_case_match";
+DELETE FROM "qlzg_case_adjustment";
 DELETE FROM "qlzg_case";
 DELETE FROM "qlzg_case_source";
 -- 🔴 qlzg_param 必须清：它是本模块第二张 tenant_id 可空的表，

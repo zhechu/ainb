@@ -22,14 +22,15 @@ import static org.junit.jupiter.api.Assertions.fail;
  * 叠成<b>当前生效的那一份</b>规则集
  *
  * <h3>🔴 为什么必须有这一份：只读脚本 07 的守卫已经在骗人了</h3>
- * 脚本 07 灌的是 38 开 / 10 关，而<b>库里现在跑的是 29 开 / 19 关</b> ——
+ * 脚本 07 灌的是 38 开 / 10 关（共 48 条），而<b>库里现在跑的是 36 开 / 19 关（共 55 条）</b> ——
  * 差的 10 条由脚本 21 第 4 节翻掉（它们引用了本版本算不出来的事实），
  * 其中 R31 又由脚本 27 随 I6-a 翻回（{@code qlzg_provenance} 的写入方到位了），
- * R27 的 expr 也被脚本 22 收窄过（摘掉了没有数据源的那半个判据）。
- * 一个只读脚本 07 的守卫会对这三件事<b>全部放行</b>，而且它绿得很像样：
- * 它报的数字（38/10）与脚本 07 完全一致，读报告的人不会想到那已经过期了三个脚本。
+ * R27 的 expr 也被脚本 22 收窄过（摘掉了没有数据源的那半个判据），
+ * 而 R49–R55 七条是脚本 43 <b>新插</b>的行、脚本 07 里压根没有。
+ * 一个只读脚本 07 的守卫会对这四件事<b>全部放行</b>，而且它绿得很像样：
+ * 它报的数字（38/10/48）与脚本 07 完全一致，读报告的人不会想到那已经过期了五个脚本。
  *
- * <p>🔴 反过来的做法（把 28/20 与那 20 个规则码<b>硬编码</b>进测试）同样错：
+ * <p>🔴 反过来的做法（把 36/19/55 与那 19 个规则码<b>硬编码</b>进测试）同样错：
  * 那是把一个事实抄成两份，而本类存在的理由正是「种子是权威、Java 是副本，副本在跑」。
  * 所以这里选择<b>解析</b>后续脚本，而不是记录它们的结果。
  *
@@ -42,6 +43,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       认不出的（{@code CONCAT(...)} 这类函数调用）算<b>不可解析</b>；</li>
  *   <li>WHERE 认得 {@code col = 值} 与 {@code col IN (...)}。认不出的
  *       （{@code NOT LIKE}）算<b>不可判定</b>；</li>
+ *   <li>INSERT 只认<b>一种</b>形状：列清单与脚本 07 逐字相同，
+ *       {@code SELECT <值列表> FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM qlzg_review_rule
+ *       WHERE rule_code = '<同一个码>')}。尾巴认不出即 fail —— 那一句<b>就是</b>
+ *       「绝不 UPSERT」那道闸（见 {@link #INSERT_GUARD_TAIL}）；</li>
  *   <li>一条语句只要<b>碰到</b>了 {@link #SCANNED_COLUMNS} 里的列，
  *       它的值与谓词就必须全部认得 —— 认不出直接 fail，并写明是哪个脚本的哪一句。</li>
  * </ul>
@@ -95,6 +100,26 @@ public final class QlzgSeedRuleScript {
 
     private static final Pattern UPDATE_ANCHOR =
             Pattern.compile("(?i)UPDATE\\s+`?" + TABLE + "`?\\b");
+
+    /**
+     * 脚本 07 之后新增规则行的锚点。🔴 只认 {@code qlzg_review_rule} 这一张表 ——
+     * 增量脚本里到处都是 {@code INSERT INTO `_assert_NN_…`}（断言用的临时表），
+     * 表名写进正则就把它们全挡在外面了
+     */
+    private static final Pattern INSERT_ANCHOR =
+            Pattern.compile("(?i)INSERT\\s+INTO\\s+`?" + TABLE + "`?\\b");
+
+    /**
+     * {@code FROM DUAL WHERE NOT EXISTS (… rule_code = 'Rxx')} 的尾巴，<b>逐字</b>认
+     *
+     * <p>🔴 这一句就是【绝不 UPSERT】那道闸本身（脚本 43 §3）。认不出即 fail，
+     * 不降级成「跳过」：少了它，重跑一次脚本会把库里<b>被人改过</b>的行
+     * 静默冲回种子值，而「重跑幂等」与「重跑覆盖」在跑之前看起来一模一样，
+     * 差别只在有没有人后来改过那一行。
+     */
+    private static final Pattern INSERT_GUARD_TAIL = Pattern.compile(
+            "(?is)^DUAL\\s+WHERE\\s+NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+1\\s+FROM\\s+`?"
+                    + TABLE + "`?\\s+WHERE\\s+`?rule_code`?\\s*=\\s*'(R\\d\\d)'\\s*\\)\\s*$");
 
     /**
      * 一条<b>生效中</b>的平台预置规则
@@ -183,11 +208,15 @@ public final class QlzgSeedRuleScript {
     }
 
     /**
-     * <b>当前生效</b>的那一份：脚本 07 按文件名顺序叠加后续每一个 {@code UPDATE qlzg_review_rule}
+     * <b>当前生效</b>的那一份：脚本 07 按文件名顺序叠加后续每一个
+     * {@code INSERT INTO qlzg_review_rule} 与 {@code UPDATE qlzg_review_rule}
      *
      * <p>🔴 文件名顺序<b>就是</b>执行顺序（前缀是日期，同日再按编号），
      * 而这个顺序是有语义的：脚本 22 那句 UPDATE 的 WHERE 带着 expr 原文做前置条件，
      * 叠反了它就不命中 —— 与在库上跑反了是同一个结果。
+     *
+     * <p>🔴 同一个脚本内部两类锚点也要按<b>文本顺序</b>处理，理由见
+     * {@link #applyStatements}。
      */
     public static List<Rule> effective() {
         loadEffective();
@@ -259,7 +288,7 @@ public final class QlzgSeedRuleScript {
 
         List<Rule> rules = new ArrayList<>(tuples.size());
         for (List<String> fields : tuples) {
-            rules.add(toRule(fields, SEED_SCRIPT));
+            rules.add(toRule(fields, columns, SEED_SCRIPT));
         }
         return List.copyOf(rules);
     }
@@ -278,10 +307,20 @@ public final class QlzgSeedRuleScript {
         return columns;
     }
 
-    private static Rule toRule(List<String> fields, String where) {
+    /**
+     * 把一个值元组按列清单装成 {@link Rule}
+     *
+     * @param columns 🔴 是<b>参数</b>不是常量：脚本 07 与脚本 43 各有一份列清单，
+     *                两份必须<b>相同</b>（各自的调用处都在比 {@link #SEED_COLUMNS}），
+     *                但「相同」这件事要在<b>调用处</b>判并给出指得准的报错，
+     *                而不是让本方法默默按 SEED_COLUMNS 去读另一份清单 ——
+     *                那会把「列序不同」解析成「值串了位」，
+     *                报出来的是某个规则码不像规则码，排查方向整个跑偏
+     */
+    private static Rule toRule(List<String> fields, List<String> columns, String where) {
         Map<String, String> byColumn = new LinkedHashMap<>();
-        for (int i = 0; i < SEED_COLUMNS.size(); i++) {
-            byColumn.put(SEED_COLUMNS.get(i), fields.get(i));
+        for (int i = 0; i < columns.size(); i++) {
+            byColumn.put(columns.get(i), fields.get(i));
         }
         String code = literal(byColumn.get("rule_code"), where, "rule_code");
         if (!code.matches("R\\d\\d")) {
@@ -329,7 +368,7 @@ public final class QlzgSeedRuleScript {
         for (Path script : scripts) {
             String name = script.getFileName().toString();
             String sql = read(Paths.get(UPDATE_DIR).resolve(name));
-            applyUpdates(sql, name, byCode, skipped);
+            applyStatements(sql, name, byCode, skipped);
         }
 
         List<Rule> ordered = new ArrayList<>(byCode.values());
@@ -340,14 +379,119 @@ public final class QlzgSeedRuleScript {
         skippedCache = List.copyOf(skipped);
     }
 
-    private static void applyUpdates(String sql, String script,
-                                     Map<String, Rule> byCode, List<Skipped> skipped) {
-        Matcher matcher = UPDATE_ANCHOR.matcher(sql);
-        while (matcher.find()) {
-            int semi = statementEnd(sql, matcher.end());
-            String statement = sql.substring(matcher.end(), semi);
-            applyOne(statement, script, byCode, skipped);
+    /**
+     * 按<b>文本顺序</b>处理一个脚本里所有 {@code INSERT INTO qlzg_review_rule} 与
+     * {@code UPDATE qlzg_review_rule}
+     *
+     * <p>🔴 两类锚点必须<b>合并在一条时间线上</b>，不能「先跑完所有 INSERT、
+     * 再跑完所有 UPDATE」：一个脚本完全可能先插一行、紧接着就地改它。
+     * 分开跑的话那一句 UPDATE 会去命中<b>还没插进来</b>的状态，
+     * 而它的 WHERE 若带着原文做前置条件（这批脚本的惯例）就会「一行也没命中」→ fail，
+     * 报错指着 UPDATE 那一句，真实原因却在处理顺序上。
+     */
+    private static void applyStatements(String sql, String script,
+                                        Map<String, Rule> byCode, List<Skipped> skipped) {
+        Matcher insert = INSERT_ANCHOR.matcher(sql);
+        Matcher update = UPDATE_ANCHOR.matcher(sql);
+        boolean hasInsert = insert.find();
+        boolean hasUpdate = update.find();
+        while (hasInsert || hasUpdate) {
+            boolean insertFirst = hasInsert && (!hasUpdate || insert.end() < update.end());
+            int after = insertFirst ? insert.end() : update.end();
+            String statement = sql.substring(after, statementEnd(sql, after));
+            if (insertFirst) {
+                applyOneInsert(statement, script, byCode);
+                hasInsert = insert.find();
+            } else {
+                applyOne(statement, script, byCode, skipped);
+                hasUpdate = update.find();
+            }
         }
+    }
+
+    /**
+     * 处理一句 {@code INSERT INTO qlzg_review_rule (…) SELECT … FROM DUAL WHERE NOT EXISTS (…)}
+     *
+     * <p>🔴 只认<b>这一种</b>形状，认不出即 fail、不猜也不跳过 ——
+     * 与 {@link #applyOne} 同一条口径。一个静默跳过了某句 INSERT 的解析器，
+     * 表现是「生效集里少了几条规则」，而守卫报的数字会跟着一起变小、
+     * 看起来仍然自洽（正是本类开头那段「只读脚本 07 的守卫已经在骗人」的翻版）。
+     */
+    private static void applyOneInsert(String statement, String script, Map<String, Rule> byCode) {
+        int open = statement.indexOf('(');
+        int close = open < 0 ? -1 : statement.indexOf(')', open);
+        if (close < 0) {
+            fail(script + " 里有一句 INSERT INTO " + TABLE + " 后面没有列清单："
+                    + around(statement, 0));
+        }
+        List<String> columns = new ArrayList<>();
+        for (String part : statement.substring(open + 1, close).split(",")) {
+            columns.add(part.trim().replace("`", ""));
+        }
+        if (!columns.equals(SEED_COLUMNS)) {
+            fail(script + " 里那句 INSERT INTO " + TABLE + " 的列清单与脚本 07 那一份不一致。\n"
+                    + "  这一句：" + columns + "\n  脚本 07：" + SEED_COLUMNS
+                    + "\n🔴 别去改 SEED_COLUMNS 让它对上：「两份种子同形」是这一列比对存在的唯一理由。"
+                    + "列清单不同意味着这一句在插一份<b>形状不一样</b>的规则行，"
+                    + "而少一列就少一个断言面（例如漏了 enabled，本类会按 0 读它）");
+        }
+
+        // 🔴 从 close + 1 起扫，不是 close：close 指着列清单那个 `)` 本身，
+        //    从它起扫会先把深度减到 -1，于是真 SELECT（深度 -1）被跳过，
+        //    而尾巴上 `WHERE NOT EXISTS (` 那一个括号又把深度加回 0 ——
+        //    结果本类认准了 NOT EXISTS 里面那个 `SELECT 1 FROM qlzg_review_rule`，
+        //    值列表成了 " 1 "、切出 1 个值。报出来的话是「SELECT 给了 1 个值」，
+        //    指着<b>脚本</b>，而坏的是<b>解析器的深度基线</b>（实测踩过一次）。
+        int select = findKeyword(statement, "SELECT", close + 1, true);
+        if (select < 0) {
+            fail(script + " 里有一句 INSERT INTO " + TABLE + " 找不到顶层的 SELECT："
+                    + around(statement, 0)
+                    + "\n🔴 本类只认 INSERT … SELECT … FROM DUAL WHERE NOT EXISTS 这一种形状。"
+                    + "INSERT … VALUES 语义上也可以，但那要另写一条解析路径 —— 而先问一句："
+                    + "为什么不照脚本 43 的形状写？它的 WHERE NOT EXISTS 正是「绝不 UPSERT」那道闸");
+        }
+        int from = findKeyword(statement, "FROM", select + "SELECT".length(), true);
+        if (from < 0) {
+            fail(script + " 里那句 INSERT … SELECT 找不到顶层的 FROM：" + around(statement, select)
+                    + "\n⚠️ 「顶层」是要的：尾巴上 NOT EXISTS 的括号里还有一个 FROM，"
+                    + "取到那一个的话值列表会把整段 WHERE 一起吃进去");
+        }
+
+        List<String> fields = new ArrayList<>();
+        String valueText = statement.substring(select + "SELECT".length(), from);
+        for (String part : splitTopLevel(valueText, ',')) {
+            fields.add(part.trim());
+        }
+        if (fields.size() != columns.size()) {
+            fail(script + " 里那句 INSERT 的 SELECT 给了 " + fields.size() + " 个值，"
+                    + "而列清单是 " + columns.size() + " 个。\n  SELECT 之后读到的原文："
+                    + around(valueText, 0)
+                    + "\n🔴 「给了 1 个值」几乎总是<b>词法</b>坏了而不是脚本写错了："
+                    + "splitTopLevel 只在<b>字面量外、括号深度 0</b> 上认逗号，"
+                    + "所以一个没闭合的引号（漏写一个 '' 转义）或一个多出来的 ASCII 括号"
+                    + "都会让它把整段读成一个值。全角括号（）不参与深度计数，不是它");
+        }
+        Rule rule = toRule(fields, columns, script);
+
+        Matcher guard = INSERT_GUARD_TAIL.matcher(statement.substring(from + "FROM".length()).trim());
+        if (!guard.matches()) {
+            fail(script + " 里 " + rule.ruleCode() + " 那句 INSERT 的尾巴不是「FROM DUAL "
+                    + "WHERE NOT EXISTS (SELECT 1 FROM " + TABLE + " WHERE rule_code = '"
+                    + rule.ruleCode() + "')」：\n  "
+                    + statement.substring(from).trim()
+                    + "\n🔴 这一句就是【绝不 UPSERT】那道闸，见 INSERT_GUARD_TAIL 的注释");
+        }
+        if (!guard.group(1).equals(rule.ruleCode())) {
+            fail(script + " 里 " + rule.ruleCode() + " 那句 INSERT 的 NOT EXISTS 查的是 "
+                    + guard.group(1) + " —— 两个码不一样，这道闸护的不是它自己那一行");
+        }
+        if (byCode.containsKey(rule.ruleCode())) {
+            fail(script + " 又插了一遍 " + rule.ruleCode()
+                    + "，而它已经在生效集里（脚本 07 或更早的增量脚本插过）"
+                    + "\n🔴 库里那一侧会被 WHERE NOT EXISTS 挡掉（真·空插入），"
+                    + "所以这只可能是两份种子写了同一个码 —— 而本类叠出来的状态会与库里不一致");
+        }
+        byCode.put(rule.ruleCode(), rule);
     }
 
     private static void applyOne(String statement, String script,
@@ -889,6 +1033,66 @@ public final class QlzgSeedRuleScript {
             }
         }
         return fail(script + " 里找不到关键字 " + keyword);
+    }
+
+    /**
+     * 找一个<b>不在字面量与注释里</b>的关键字，找不到返回 {@code -1}（<b>不</b> fail）
+     *
+     * <p>🔴 与 {@link #indexOfKeyword} 的两个差别都是为 INSERT 那条路径要的：
+     * <ul>
+     *   <li><b>返回 -1 而不是 fail</b>：调用方要按「是哪种形状」分支，
+     *       报出来的话得是「这一句不是本类认的形状」，
+     *       而不是 {@code indexOfKeyword} 那句泛泛的「找不到关键字 FROM」；</li>
+     *   <li><b>数括号深度</b>：{@code INSERT … SELECT … FROM DUAL WHERE NOT EXISTS
+     *       (SELECT 1 FROM qlzg_review_rule …)} 里有<b>两个</b> FROM，要的是顶层那一个。
+     *       {@link #indexOfKeyword} 不数深度 —— 用它找 FROM 在这里<b>恰好</b>也对
+     *       （顶层那一个先出现），但那是运气不是设计，而 {@code WHERE} 就没这么走运：
+     *       顶层的 {@code WHERE} 后面紧跟着一个括号里的 {@code SELECT}。
+     *       🔴 深度只在<b>字面量外</b>数：{@code NOW()} 那一对括号在值列表里，
+     *       配平了所以不影响；而 {@code expr_params} 的 JSON、{@code clause_ref} 里的
+     *       全角括号（{@code §7.2 闸 B（产品内部闸口定义）}）都在字面量内，压根不参与。</li>
+     * </ul>
+     */
+    private static int findKeyword(String sql, String keyword, int from, boolean depthZeroOnly) {
+        boolean inLiteral = false;
+        int depth = 0;
+        for (int i = Math.max(0, from); i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (inLiteral) {
+                if (c == '\'') {
+                    if (i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
+                        i++;
+                        continue;
+                    }
+                    inLiteral = false;
+                }
+                continue;
+            }
+            if (c == '\'') {
+                inLiteral = true;
+                continue;
+            }
+            if (c == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-') {
+                int newline = sql.indexOf('\n', i);
+                i = newline < 0 ? sql.length() : newline;
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+                continue;
+            }
+            if (c == ')') {
+                depth--;
+                continue;
+            }
+            if (depthZeroOnly && depth != 0) {
+                continue;
+            }
+            if (sql.regionMatches(true, i, keyword, 0, keyword.length())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String literal(String raw, String script, String what) {

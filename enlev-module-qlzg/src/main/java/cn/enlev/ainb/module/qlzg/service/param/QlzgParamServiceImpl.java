@@ -373,7 +373,17 @@ public class QlzgParamServiceImpl implements QlzgParamService {
         QlzgParamSourceTypeEnum sourceType = QlzgParamSourceTypeEnum.of(reqVO.getSourceType());
         if (sourceType == null) {
             throw invalidParamException("来源类型「" + reqVO.getSourceType()
-                    + "」不是五个取值之一（STANDARD / GOVERNMENT / EXPERT_GUIDE / ORG_INTERNAL / MARKET）");
+                    + "」不是五个可配取值之一（STANDARD / GOVERNMENT / EXPERT_GUIDE / ORG_INTERNAL / MARKET）");
+        }
+        // 🔴 FACTOR_DERIVED 是【派生值】：冻结路径按「这个键声明了因素明细」推出来写进快照，
+        //    参数库里配它没有事实源。不拦的话它会被 freezeOne 的
+        //    setSourceType(param.getSourceType()) 照抄进快照，于是测算路径认定
+        //    「这个键有逐案系数」而 qlzg_case_adjustment 一行也没有 →
+        //    每次都抛 CALCULATION_CASE_COEFFICIENT_MISSING，
+        //    而报错指向「缺系数」、真因是「有人配了一个派生值」
+        if (!sourceType.canBeConfigured()) {
+            throw invalidParamException("来源类型「" + reqVO.getSourceType()
+                    + "」是由因素明细聚合派生的，只能在测算冻结时由系统写出，参数库里不可配置");
         }
         LocalDate until = reqVO.getEffectiveUntil();
         if (until == null) {

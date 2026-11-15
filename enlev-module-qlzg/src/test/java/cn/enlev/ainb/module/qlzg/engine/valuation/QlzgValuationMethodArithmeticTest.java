@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static cn.enlev.ainb.module.qlzg.engine.valuation.QlzgCalcNumbers.plain;
+import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.CALCULATION_CASE_COEFFICIENT_MISSING;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.CALCULATION_CASE_UNUSABLE;
 import static cn.enlev.ainb.module.qlzg.enums.ErrorCodeConstants.CALCULATION_INPUT_REQUIRED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -356,6 +357,99 @@ class QlzgValuationMethodArithmeticTest {
         }
 
         @Test
+        @DisplayName("🔴 参照件的三条实例：逐案系数各走一套链，三个比准价格互不相同，总价 135.55 万元")
+        void perCaseCoefficientsReproduceTheReferenceWorkbook() {
+            CalcResult result = market().calculate(ctx(params(referencePerCaseParams()),
+                    attrs("building_area", "137.68", "area_type", "BUILDING"),
+                    BASE_DATE, referenceCases()));
+
+            // 手算（每步系数 scale 4；链内每步之后 setScale(8)，连乘积独立累乘不经这些中间舍入）：
+            //   案例 1：10895 × 0.9709 × 0.9615 = 10170.70421325，连乘积 0.93352035
+            //   案例 2：9580  × 0.9901 × 0.9615 = 9119.97941700，连乘积 0.95198115
+            //   案例 3：9939  × 1.0204 × 1.0101 = 10244.18733156，连乘积 1.03070604
+            // 🔴 断言必须落在【逐案】这一层，不能只断言总价 —— 变异验证 M1 实测：
+            //    把 coefficientOf 改成无条件取代表值（0.9938 / 0.9777）之后，
+            //    案例 1 偏高 4.08%（10170.70421325 → 10585.99884270）、
+            //    案例 2 偏高 2.06%、案例 3 反而【偏低】5.73%（不是同向偏移，所以平均值会互相抵），
+            //    于是总价只从 135.55 万元变成 135.62 万元 —— 差 758.85 元、0.056%。
+            //    也就是说【只看总价看不出这件事】：那 700 元在报告上读作取整口径不同，
+            //    而「三个案例共用一套系数」全程 200、无异常、无日志。
+            //    这三个数是要归档 30 年的（风险表第 3 条）
+            assertEquals("10170.70421325", plain(result.getSteps().get(0).output()));
+            assertEquals("9119.97941700", plain(result.getSteps().get(1).output()));
+            assertEquals("10244.18733156", plain(result.getSteps().get(2).output()));
+
+            // 连乘积进算式文本，也就是进 qlzg_provenance.formula_text：
+            // 「你重算一遍给我看」靠的是这句话，不是那个数
+            assertTrue(result.getSteps().get(0).formulaText().contains("修正链连乘积 = 0.93352035"),
+                    result.getSteps().get(0).formulaText());
+            assertTrue(result.getSteps().get(1).formulaText().contains("修正链连乘积 = 0.95198115"),
+                    result.getSteps().get(1).formulaText());
+            assertTrue(result.getSteps().get(2).formulaText().contains("修正链连乘积 = 1.03070604"),
+                    result.getSteps().get(2).formulaText());
+
+            // (10170.70421325 + 9119.97941700 + 10244.18733156) / 3
+            assertEquals("9844.95698727", plain(result.getUnitPrice()));
+            // × 建筑面积 137.68，RESULT_SCALE = 2，单位是【元】不是万元
+            assertEquals("1355453.68", plain(result.getResultValue()));
+            // 🔴 与参照件对齐的口径是【万元 2 位】：xlsx F112 = ROUND(F110*F111/10000, 2) = 135.55。
+            //    单价那一层我们与工作簿差 0.13～0.36 元/㎡（F108 = 10170.8364451083），
+            //    因为工作簿的 100/103 不舍入（0.970873786…）而我们按 RATE_SCALE = 4 存 0.9709；
+            //    区位偏正、实物偏负，两者部分抵消。到万元 2 位这一层完全一致 ——
+            //    也就是客户纸上看到的那个数一致。⚠️ 别把这个差当成 BUG 去「统一精度」
+            assertEquals("135.55", plain(QlzgCalcNumbers.scale(
+                    result.getResultValue().divide(new BigDecimal("10000")), 2)));
+
+            // 披露里说清每一步用的是逐案系数还是标量：因素表按 PER_CASE_FACTOR 出三列
+            assertEquals("PER_CASE_FACTOR", coefficientKinds(result).get("adj_location"));
+            assertEquals("PER_CASE_FACTOR", coefficientKinds(result).get("adj_physical"));
+        }
+
+        @Test
+        @DisplayName("🔴 FACTOR_DERIVED 缺任何一个案例的系数 → 一次报全所有缺口，绝不静默回落到代表值")
+        void aFactorDerivedParamMissingAnyCaseIsRejectedWithEveryGapNamed() {
+            // 区位缺名次 2、实物缺名次 1 与 3。三个缺口必须在【一条】文案里全出现：
+            // 报一个改一个的话，评估师要跑三次才知道差多少，而每一次都以为快好了
+            // 🔴 变异验证 M2 实测：把 calculate 里那道前置校验注释掉之后，本条报
+            //    「nothing was thrown」—— 算式照跑，出的正是上一条注释里那三个偏 2%～6% 的比准价格。
+            //    本条与上一条守的是【两层】：这一层拦「该有明细却没录」，上一层拦「有明细却没用上」
+            Map<String, FrozenParam> withGaps = params(
+                    numPerCase("adj_transaction", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000"),
+                    numPerCase("adj_market_time", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000"),
+                    numPerCase("adj_location", "0.9938", 1, "0.9709", 3, "1.0204"),
+                    numPerCase("adj_physical", "0.9777", 2, "0.9615"),
+                    numPerCase("adj_equity", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000"));
+
+            assertRejected(() -> market().calculate(ctx(withGaps,
+                            attrs("building_area", "137.68", "area_type", "BUILDING"),
+                            BASE_DATE, referenceCases())),
+                    CALCULATION_CASE_COEFFICIENT_MISSING,
+                    "区位修正（adj_location）缺案例名次 2",
+                    "实物修正（adj_physical）缺案例名次 1、3");
+        }
+
+        @Test
+        @DisplayName("非 FACTOR_DERIVED 的五步系数照旧回落到标量：三个案例共用同一套链")
+        void aScalarChainParamStillAppliesOneChainToEveryCase() {
+            // 🔴 这是上一条的【反向】钉子：loud 回退的判据挂在 source_type 上，
+            //    不挂在「json 有没有值」这个数据形状上。收益法 / 成本法、
+            //    以及存量 11 行冒烟参数都走这一支 —— 它们没有逐案系数是【合法】的，
+            //    抛异常会把今天能跑的测算全部弄坏
+            CalcResult result = market().calculate(ctx(chainParams(),
+                    attrs("building_area", "137.68", "area_type", "BUILDING"),
+                    BASE_DATE, referenceCases()));
+
+            // 连乘积 1.00 × 1.02 × 0.98 × 1.00 × 1.00 = 0.9996，三条案例逐字相同
+            for (int i = 0; i < 3; i++) {
+                assertTrue(result.getSteps().get(i).formulaText().contains("修正链连乘积 = 0.99960000"),
+                        result.getSteps().get(i).formulaText());
+            }
+            assertEquals("10890.64200000", plain(result.getSteps().get(0).output()));
+            assertEquals("SCALAR", coefficientKinds(result).get("adj_location"));
+            assertEquals("SCALAR", coefficientKinds(result).get("adj_physical"));
+        }
+
+        @Test
         @DisplayName("单价口径不是建筑面积 → 披露，但不做换算")
         void areaTypeMismatchIsDisclosedButNotConverted() {
             // 🔴 没有 usable_area_ratio 的可靠来源，而一个错的换算比不换算更坏
@@ -622,12 +716,33 @@ class QlzgValuationMethodArithmeticTest {
      * 看起来像是需要覆盖的场景，实际不是
      */
     private static FrozenParam num(String key, String value, String sourceType, String basis) {
-        return new FrozenParam(null, key, new BigDecimal(value), null, sourceType, basis, null, null);
+        return new FrozenParam(null, key, new BigDecimal(value), null, null, sourceType, basis, null, null);
     }
 
     private static FrozenParam str(String key, String value) {
-        return new FrozenParam(null, key, null, value,
+        return new FrozenParam(null, key, null, value, null,
                 QlzgParamSourceTypeEnum.ORG_INTERNAL.getType(), null, null, null);
+    }
+
+    /**
+     * 🔴 一个<b>逐案</b>系数参数：{@code numValue} 是代表值（各案例的算术平均），
+     * {@code jsonValue} 是「案例名次 → 该案例的系数」
+     *
+     * <p>来源类型固定 {@code FACTOR_DERIVED} —— 那不是装饰：
+     * {@code MarketComparisonMethod#requirePerCaseCoefficients} 只对这个来源
+     * 要求「每个案例都必须有系数」，换成别的来源就会静默回落到代表值。
+     *
+     * @param perCaseSortsThenValues 成对给出，{@code {1, "0.9709", 2, "0.9901"}}
+     */
+    private static FrozenParam numPerCase(String key, String representative,
+                                          Object... perCaseSortsThenValues) {
+        Map<Integer, BigDecimal> json = new LinkedHashMap<>();
+        for (int i = 0; i < perCaseSortsThenValues.length; i += 2) {
+            json.put((Integer) perCaseSortsThenValues[i],
+                    new BigDecimal((String) perCaseSortsThenValues[i + 1]));
+        }
+        return new FrozenParam(null, key, new BigDecimal(representative), null, json,
+                QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType(), null, null, null);
     }
 
     private static Map<String, FrozenParam> incomeParams() {
@@ -649,13 +764,60 @@ class QlzgValuationMethodArithmeticTest {
                 num("development_profit_rate", "0.15"));
     }
 
-    /** 五步修正链：1.00 → 1.02 → 0.98 → 1.00 → 1.00，连乘积 0.9996 */
+    /**
+     * 五步修正链的<b>标量</b>形态：1.00 → 1.02 → 0.98 → 1.00 → 1.00，连乘积 0.9996
+     *
+     * <p>{@code source_type = ORG_INTERNAL}，所以 {@code MarketComparisonMethod} 把同一套系数
+     * 套给每一个案例（合法回落）。要测<b>逐案</b>系数用 {@link #referencePerCaseParams()}
+     */
     private static Map<String, FrozenParam> chainParams() {
         return params(num("adj_transaction", "1.00"),
                 num("adj_market_time", "1.02"),
                 num("adj_location", "0.98"),
                 num("adj_physical", "1.00"),
                 num("adj_equity", "1.00"));
+    }
+
+    /**
+     * 三个案例的<b>逐案</b>系数，逐字来自参照件 {@code C:\tmp\xlsx_dump.txt}
+     *
+     * <p>参照件的类别合计是 区位 103 / 101 / 98、实物 104 / 104 / 99，
+     * 系数 = {@code 100 ÷ C_k}（{@code QlzgFactorAggregator}，scale 4）：
+     * 区位 0.9709 / 0.9901 / 1.0204，实物 0.9615 / 0.9615 / 1.0101。
+     * 交易情况、市场状况、权益状况三项在参照件里三个案例都是 100 → 系数 1.0000。
+     *
+     * <p>🔴 {@code numValue}（代表值 = 算术平均、scale 4）<b>不参与</b>算式，
+     * 它是给参数确认页与 R34 的 expr 看的；参与算式的是 json 里那三格。
+     * 而 {@code canonicalValue()} 会把 json 一起并进指纹（纠正 6）——
+     * 于是「改一个案例的系数而平均值不变」也能被 D5 判据①看见
+     */
+    private static FrozenParam[] referencePerCaseParams() {
+        return new FrozenParam[]{
+                numPerCase("adj_transaction", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000"),
+                numPerCase("adj_market_time", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000"),
+                numPerCase("adj_location", "0.9938", 1, "0.9709", 2, "0.9901", 3, "1.0204"),
+                numPerCase("adj_physical", "0.9777", 1, "0.9615", 2, "0.9615", 3, "1.0101"),
+                numPerCase("adj_equity", "1.0000", 1, "1.0000", 2, "1.0000", 3, "1.0000")};
+    }
+
+    /**
+     * 参照件的三条可比实例，单价分别是 10895 / 9580 / 9939 元/㎡，且<b>整除</b>
+     *
+     * <p>面积与总价是照参照件的单价反推的（1500023.60 / 137.68 = 10895 恰好整除），
+     * 于是三个单价在第 8 位小数上没有舍入尾数 ——
+     * 断言里的每一个数字都能拿笔算复核，而不必先跑一遍代码去「看看它输出什么」
+     */
+    private static List<ScoredCase> referenceCases() {
+        return List.of(
+                scored(901L, 1, caseRow("1500023.60", null, "137.68")),
+                scored(902L, 2, caseRow("1180064.40", null, "123.18")),
+                scored(903L, 3, caseRow("1220012.25", null, "122.75")));
+    }
+
+    /** 披露里「每一步用的是逐案系数还是标量」，见 {@code discloseCoefficientKind} */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> coefficientKinds(CalcResult result) {
+        return (Map<String, Object>) result.getDisclosures().get("coefficient_kind");
     }
 
     private static ScoredCase scored(Long caseId, Integer sort, QlzgCaseDO row) {

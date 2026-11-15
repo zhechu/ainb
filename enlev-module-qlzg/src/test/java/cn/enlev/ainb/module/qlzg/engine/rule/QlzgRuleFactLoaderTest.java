@@ -8,6 +8,7 @@ import cn.enlev.ainb.module.qlzg.dal.dataobject.report.QlzgReportFieldDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.report.QlzgReportSectionDO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.subject.QlzgSubjectDO;
 import cn.enlev.ainb.module.qlzg.dal.mysql.calculation.QlzgCalculationMapper;
+import cn.enlev.ainb.module.qlzg.dal.mysql.caseinfo.QlzgCaseAdjustmentMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.caseinfo.QlzgCaseMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.caseinfo.QlzgCaseMatchMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.calculation.QlzgCalcResultMapper;
@@ -18,6 +19,7 @@ import cn.enlev.ainb.module.qlzg.dal.mysql.project.QlzgProjectMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.report.QlzgReportFieldMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.report.QlzgReportMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.report.QlzgReportSectionMapper;
+import cn.enlev.ainb.module.qlzg.dal.mysql.subject.QlzgSubjectIndexMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.subject.QlzgSubjectMapper;
 import cn.enlev.ainb.module.qlzg.dal.mysql.template.QlzgTemplateVersionMapper;
 import cn.enlev.ainb.module.qlzg.engine.operator.AdjustmentChain;
@@ -114,6 +116,23 @@ class QlzgRuleFactLoaderTest extends BaseMockitoUnitTest {
     private QlzgCaseMapper caseMapper;
     @Mock
     private QlzgParamSnapshotMapper paramSnapshotMapper;
+    /**
+     * 🔴 R49 的两个年期读的是<b>带类型投影</b> {@code qlzg_subject_index}，
+     * R51 / R52 读的是<b>冻结因素明细</b> {@code qlzg_case_adjustment} ——
+     * 两张表都只在 {@link QlzgRuleFactLoader#putSubject} 里被查，
+     * 而本类有 4 个用例带标的（{@code anEnumAttrIsNotComparedAgainstTheProse} 那一组）。
+     * <p>🔴 少了这两个 {@code @Mock}，{@code @InjectMocks} 按类型装配时那两个字段就是
+     * {@code null}，4 个用例一律 NPE —— 与下面 {@code provenanceService} 那条注释
+     * 是<b>同一种</b>缺陷，只是那一个当时侥幸没走到解引用。
+     * <p>⚠️ 桩一律 {@code lenient()} + 空集合：本类要验的是「一路走到底不抛、
+     * 每个可用事实都供上了」，而不是投影里到底有几行 ——
+     * 装载器对「查出来是空的」这一支的处理是<b>放 null</b>（纪律 (a)），
+     * 那正是 {@code loadSuppliesEveryAvailableFact} 要钉的形状。
+     */
+    @Mock
+    private QlzgSubjectIndexMapper subjectIndexMapper;
+    @Mock
+    private QlzgCaseAdjustmentMapper caseAdjustmentMapper;
     @Mock
     private QlzgMaterialMapper materialMapper;
     /**
@@ -166,6 +185,8 @@ class QlzgRuleFactLoaderTest extends BaseMockitoUnitTest {
         lenient().when(caseMatchMapper.selectListByCalculationId(any(), any())).thenReturn(List.of());
         lenient().when(caseMapper.selectVisibleByIds(any(), any())).thenReturn(List.of());
         lenient().when(paramSnapshotMapper.selectListByCalculationId(any())).thenReturn(List.of());
+        lenient().when(subjectIndexMapper.selectListBySubjectId(any(), any())).thenReturn(List.of());
+        lenient().when(caseAdjustmentMapper.selectListBySubjectId(any())).thenReturn(List.of());
         lenient().when(materialMapper.selectChecklistItemCountMap(PROJECT_ID))
                 .thenReturn(new java.util.LinkedHashMap<>());
         lenient().when(provenanceService.getTraceableCaseIds(any(), any())).thenReturn(Set.of());

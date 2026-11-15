@@ -468,7 +468,7 @@ class QlzgReviewEngineTest extends BaseMockitoUnitTest {
     private void stubRules(List<QlzgReviewRuleDO> rules) {
         when(qlzgReviewRuleMapper.selectRunnableInOrder(TENANT_ID)).thenReturn(rules);
         when(qlzgRuleFactLoader.load(any())).thenReturn(new QlzgRuleFacts(
-                Map.<String, Object>of(), null, null));
+                Map.<String, Object>of(), QlzgRuleRawInputs.empty()));
     }
 
     private void stubAllPass() {

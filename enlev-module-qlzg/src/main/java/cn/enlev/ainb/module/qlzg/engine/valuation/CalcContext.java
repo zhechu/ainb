@@ -131,6 +131,45 @@ public class CalcContext {
     }
 
     /**
+     * 取一个参数在<b>某个案例名次</b>上的逐案系数，没有则返回 {@code null}
+     *
+     * <p>🔴 键是 {@code sort}（{@code qlzg_case_match.sort}，即 {@link ScoredCase#sort()}），
+     * <b>不是</b> {@code caseId} —— 理由见 {@link FrozenParam} 类注释
+     * 「逐案系数为什么按 {@code sort} 作键」那一段：{@code caseId} 是自增编号，
+     * 进指纹会让「同一份口径重新确认一次再跑」被判成「结果变了」。
+     *
+     * <p>🔴 返回 {@code null} 时<b>不</b>回落到 {@link #paramNum(String)}。
+     * 回落是否合法取决于这个参数的 {@code source_type}，判据在调用方：
+     * {@code FACTOR_DERIVED}（因素聚合派生）取不到逐案系数是<b>数据缺失</b>，必须抛
+     * {@code CALCULATION_CASE_COEFFICIENT_MISSING}；其余来源根本没有逐案系数这一维，
+     * 用标量 {@code frozen_value_num} 是<b>唯一</b>合法行为（收益法 / 成本法就靠它）。
+     * 把回落做进本方法的话，这两种情况在调用方看起来一模一样 ——
+     * 而前者的失效形状是「三个案例共用一个系数、比准价格接近但不等、报告照出、无异常」。
+     */
+    public BigDecimal paramJsonNum(String paramKey, Integer sort) {
+        FrozenParam param = params == null ? null : params.get(paramKey);
+        return param == null ? null : param.jsonNum(sort);
+    }
+
+    /**
+     * 取一个参数的<b>冻结来源类型</b>，不存在时返回 {@code null}
+     *
+     * <p>存在的唯一理由是给 {@link #paramJsonNum(String, Integer)} 那个
+     * 「回落是否合法」的判据一个只读入口，取值见
+     * {@code QlzgParamSourceTypeEnum}。
+     *
+     * <p>⚠️ 刻意返回<b>字符串</b>而不是那个枚举：本类在计算路径上，
+     * 而 {@code QlzgParamSourceTypeEnum} 在 {@code enums} 包里 ——
+     * 引它进来会让「引擎依赖业务枚举」这条方向多一处，
+     * 且引擎的 24 个 {@code ValuationMethod} 里只有一个用得上它。
+     * 比对用 {@code QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType().equals(...)}。
+     */
+    public String paramSourceType(String paramKey) {
+        FrozenParam param = params == null ? null : params.get(paramKey);
+        return param == null ? null : param.sourceType();
+    }
+
+    /**
      * 取一个标的属性的数值
      *
      * <p>🔴 一律经 {@code toString()} 转 {@code BigDecimal}，<b>不</b>用

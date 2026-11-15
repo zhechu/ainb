@@ -284,7 +284,7 @@ public class QlzgCategoryServiceImpl implements QlzgCategoryService {
     /**
      * 解析 {@code param_schema}，并做 schema 自检
      *
-     * <p>🔴 自检的九条，每一条都对应一种「不报错但结果错」的形状：
+     * <p>🔴 自检的十条，每一条都对应一种「不报错但结果错」的形状：
      * <ol>
      *   <li>{@code key} 非空 —— 空 key 的项在 {@code attrs} 里对不上任何字段，等于白声明</li>
      *   <li>{@code key} 不重复 —— 重复时后一项覆盖前一项，而 JSON 数组的顺序决定了谁覆盖谁，
@@ -301,6 +301,8 @@ public class QlzgCategoryServiceImpl implements QlzgCategoryService {
      *       如果回退成默认值，就等于「schema 声明了但没用」，而声明是给人看的承诺</li>
      *   <li>{@code GEO} 不得 {@code indexed=true} —— 投影表存不下一个点，
      *       见 {@link QlzgParamTypeEnum#GEO}</li>
+     *   <li>因素项（脚本 36 那 53 项）的三条 —— 分组码认识、有 {@code chain_param_key}、
+     *       有 {@code factor_sort}，见 {@link #validateFactorItem}</li>
      * </ol>
      *
      * <p>⚠️ 第 3 / 4 条与「{@code indexed=true} 出现在非 SUBJECT_ATTR 项上」的处理不同：
@@ -384,8 +386,55 @@ public class QlzgCategoryServiceImpl implements QlzgCategoryService {
                         "param_schema（" + key + " 是 " + type.getType() + " 类型，不能进投影）");
             }
             validateRange(categoryCode, key, item);
+            validateFactorItem(categoryCode, key, item);
         }
         return items;
+    }
+
+    /**
+     * 因素项（脚本 36 那 53 项）的三条自检
+     *
+     * <p>🔴 判据一律挂在 {@code factorItem()} 上，也就是「声明了 {@code factor_group}」——
+     * 非因素项<b>一条都不校</b>：{@code chain_param_key} / {@code factor_sort} 对它们是
+     * 没有对应行为的冗余键，报错会让一个无害的手误把整个品类变成不可用
+     * （与上面 {@code indexed} 出现在非 SUBJECT_ATTR 项上那条同一处置口径）。
+     *
+     * <p>三条各自的失效方向，<b>没有一条会自己报错</b>：
+     * <ol>
+     *   <li><b>分组码不认识</b> —— 渲染方拿不到 {@code label}，
+     *       于是要么把内部标识 {@code LOCATION_POSITON} 印进一份法定报告，
+     *       要么整组因素没有小标题。两种都不报错，而这张表要归档 30 年。
+     *       🔴 也不要在渲染方退化成「认不出来就印 code」—— 那样这道闸是唯一防线。</li>
+     *   <li><b>缺 {@code chain_param_key}</b> —— 聚合器按它归组，
+     *       拿不到就归到 {@code null} 键下、打一条 WARN 跳过。
+     *       于是评估师在录入页填的那一格系数<b>不进任何类别合计</b>，
+     *       而纸上的因素表照印它。那条 WARN 说的是「已跳过」，
+     *       没人会把它读成「这个因素的修正没算进去」。</li>
+     *   <li><b>缺 {@code factor_sort}</b> —— 渲染方按它排序，聚合器<b>不看它</b>。
+     *       两边分叉的形状是「纸上印 52 行、类别合计按 53 项算」，
+     *       而合计那个数是 {@code Σc_f − (n_k − 1) × 100}，
+     *       少一项就少扣一个 100 —— 合计<b>偏 100</b>，修正系数偏约 1%，全程无异常。</li>
+     * </ol>
+     */
+    private void validateFactorItem(String categoryCode, String key, QlzgParamSchemaItem item) {
+        if (!item.factorItem()) {
+            return;
+        }
+        if (item.factorGroupEnum() == null) {
+            throw exception(CATEGORY_SCHEMA_INVALID, categoryCode,
+                    "param_schema（因素项 " + key + " 的 factor_group「" + item.getFactorGroup()
+                            + "」不认识，取值见 QlzgFactorGroupEnum）");
+        }
+        if (StrUtil.isBlank(item.getChainParamKey())) {
+            throw exception(CATEGORY_SCHEMA_INVALID, categoryCode,
+                    "param_schema（因素项 " + key + " 缺 chain_param_key —— "
+                            + "聚合器按它归组，缺了它的系数不进任何类别合计，而纸上的因素表照印这一行）");
+        }
+        if (item.getFactorSort() == null) {
+            throw exception(CATEGORY_SCHEMA_INVALID, categoryCode,
+                    "param_schema（因素项 " + key + " 缺 factor_sort —— "
+                            + "渲染按它排序而聚合不看它，缺了会造成「纸上少一行、合计多算一项」）");
+        }
     }
 
     /**

@@ -12,10 +12,12 @@ import cn.enlev.ainb.module.qlzg.engine.operator.RealEstateComparableSelector;
 import cn.enlev.ainb.module.qlzg.engine.operator.UnitPriceRatioCalculator;
 import cn.enlev.ainb.module.qlzg.engine.valuation.CalcResult;
 import cn.enlev.ainb.module.qlzg.engine.valuation.CostMethod;
+import cn.enlev.ainb.module.qlzg.engine.valuation.FrozenParam;
 import cn.enlev.ainb.module.qlzg.engine.valuation.HypotheticalDevelopmentMethod;
 import cn.enlev.ainb.module.qlzg.engine.valuation.IncomeApproachMethod;
 import cn.enlev.ainb.module.qlzg.engine.valuation.MarketComparisonMethod;
 import cn.enlev.ainb.module.qlzg.engine.valuation.QlzgCalcNumbers;
+import cn.enlev.ainb.module.qlzg.engine.valuation.QlzgFactorAggregator;
 import cn.enlev.ainb.module.qlzg.engine.valuation.ScoredCase;
 import cn.enlev.ainb.module.qlzg.enums.QlzgParamSourceTypeEnum;
 import cn.enlev.ainb.module.qlzg.enums.QlzgSubjectTypeEnum;
@@ -307,6 +309,121 @@ class QlzgCalcDeterminismTest extends BaseMockitoUnitTest {
                         + "升版时两处都要改，漏一处的表现是指纹照样变、看不出漏了");
     }
 
+    // ============ 纠正 6：canonicalValue 必须【两侧】都钉住 ============
+
+    @Test
+    @DisplayName("🔴 纠正 6 的一侧：没有逐案系数时 canonicalValue 与加 jsonValue 那一维之前逐字节相同")
+    void aParamWithoutPerCaseJsonKeepsItsOldCanonicalValue() {
+        // 🔴 这三行字面量就是【加 jsonValue 之前】的完整实现：
+        //    numValue 非空 → plain(numValue)；否则 strValue；两者都空 → 空串。
+        //    存量档案（收益法 / 成本法，以及因素模型上线前的全部测算）的
+        //    input_snapshot 与指纹都是按它算出来的，而那份档案要存 30 年 ——
+        //    它漂一位，「同一份口径重新确认一次再跑」就会被判成「结果变了」，
+        //    报告被标 STALE、R35 判 BLOCK，而评估师什么都没改
+        assertEquals("0.0600", frozen("capitalization_rate",
+                new BigDecimal("0.0600"), null, null).canonicalValue());
+        assertEquals("OBSERVE", frozen("condition_rate_method",
+                null, "OBSERVE", null).canonicalValue());
+        assertEquals("", frozen("k", null, null, null).canonicalValue());
+
+        // 🔴 空 Map 与 null 走同一支：canonicalJson 对两者一律返回 null。
+        //    少了这一条，「冻结时没录因素明细」与「录了但一条都没选中」
+        //    会得到两个不同的指纹，而它们在算式上是同一件事
+        assertEquals("0.0600", frozen("capitalization_rate",
+                new BigDecimal("0.0600"), null, Map.of()).canonicalValue());
+    }
+
+    @Test
+    @DisplayName("🔴🔴 纠正 6 的另一侧：改一个案例的逐案系数指纹就变——哪怕代表值分毫未动")
+    void aPerCaseCoefficientChangeMovesTheFingerprintEvenWhenTheRepresentativeDoesNot() {
+        stubCategory(MARKET_COMPARISON);
+
+        // 🔴 两组系数【刻意】代表值相同：(0.9700 + 1.0300) / 2 = 1.0000，
+        //    (0.9800 + 1.0200) / 2 也 = 1.0000。
+        //    这正是漏扩 canonicalValue 时的失效形状 —— numValue 一模一样、
+        //    D5 判据①照过（同一份输入跑 5 次仍然五次一致），
+        //    而归档的 input_snapshot 已经不再描述产生那个数字的输入
+        EngineOutcome left = engine.run(perCaseCommand("0.9700", "1.0300"));
+        EngineOutcome right = engine.run(perCaseCommand("0.9800", "1.0200"));
+        assertTrue(left.success(), String.valueOf(left.errorMessage()));
+        assertTrue(right.success(), String.valueOf(right.errorMessage()));
+
+        // ① 前提：代表值确实相同。不相同的话本用例测的就不是「漏扩 canonicalValue」
+        assertEquals(0, left.context().paramNum("adj_location")
+                        .compareTo(right.context().paramNum("adj_location")),
+                "两组系数的代表值本该相同，夹具没配对");
+
+        // ② 逐案通道确实被走通了（不是回落到代表值）
+        assertEquals(new BigDecimal("0.9700"), left.context().paramJsonNum("adj_location", 1));
+        assertEquals(new BigDecimal("1.0300"), left.context().paramJsonNum("adj_location", 2));
+        assertEquals(new BigDecimal("0.9800"), right.context().paramJsonNum("adj_location", 1));
+
+        // ③ 🔴 canonicalInputParts 里必须看得到逐案系数 —— 这一条<b>直接</b>钉 canonicalValue()
+        //    ⚠️ 下面那条「指纹变了」钉<b>不住</b>它：result_value 与逐步输出也在指纹里，
+        //    逐案系数一变它们跟着变，于是把 canonicalValue 改回「只读 num/str」之后
+        //    指纹照样移动（本次实测：那个变异体在本用例上<b>全绿</b>）。
+        //    留这一条的理由是纵深 —— 哪天比较法不再逐案输出步骤
+        //    （改成先聚合再施加一次），指纹对逐案系数的覆盖就只剩 canonicalInputParts 这一条路
+        String leftParts = String.join(SEP, left.context().canonicalInputParts());
+        assertTrue(leftParts.contains("0.9700"), leftParts);
+        assertFalse(leftParts.contains("0.9800"), leftParts);
+        assertNotEquals(leftParts, String.join(SEP, right.context().canonicalInputParts()),
+                "两组逐案系数在 canonicalInputParts 里长得一样 —— canonicalValue 没有把 jsonValue 带进去");
+
+        // ④ 指纹与评估值也确实跟着变（走通了逐案通道，几个案例没有共用代表值）
+        assertNotEquals(left.fingerprint(), right.fingerprint(),
+                "逐案系数变了而指纹没变");
+        assertNotEquals(plain(left.result().getResultValue()), plain(right.result().getResultValue()),
+                "两组逐案系数算出了同一个评估值 —— 那说明算式压根没走逐案通道，"
+                        + "几个案例共用了代表值");
+
+        // ⑤ 归档要读得出来：指纹是个哈希，三年后翻档案的人要能对着
+        //    input_snapshot 读出「当时用的是哪几个数」。
+        //    🔴 这一条与 ③ 是<b>两份</b>覆盖：input_snapshot 的 value_json 由
+        //    buildInputSnapshot 独立写入，不经 canonicalValue ——
+        //    所以「档案说谎」这个失效形状已经被它堵住了，③ 堵的是指纹那一路
+        String leftJson = JsonUtils.toJsonString(left.inputSnapshot());
+        assertTrue(leftJson.contains("0.9700"), leftJson);
+        assertFalse(leftJson.contains("0.9800"), leftJson);
+    }
+
+    @Test
+    @DisplayName("🔴🔴 纠正 6 的本体：canonicalValue 自己带上 jsonValue——代表值相同也要分出两个文本")
+    void canonicalValueCarriesThePerCaseCoefficients() {
+        // 🔴 本用例<b>不经引擎</b>：直接造两个 FrozenParam 比 canonicalValue。
+        //    上面那个用例走引擎，而引擎的指纹里还有 result_value 与逐步输出，
+        //    它们会替 canonicalValue 把「系数变了」这件事说出来 ——
+        //    于是把 canonicalValue 改回旧实现，那个用例照样绿（本次实测）。
+        //    要钉住这一行，就得让断言的入参<b>只有</b>它
+        FrozenParam left = frozen("adj_location", representative("0.9700", "1.0300"), null,
+                perCase("0.9700", "1.0300"));
+        FrozenParam right = frozen("adj_location", representative("0.9800", "1.0200"), null,
+                perCase("0.9800", "1.0200"));
+
+        // 前提：代表值逐字节相同（都是 1.0000）。不相同的话下面那条断言
+        // 测的就是「numValue 不同」，与 jsonValue 无关
+        assertEquals(left.numValue(), right.numValue(),
+                "两组系数的代表值本该相同，夹具没配对");
+
+        // 🔴 主要内容
+        assertNotEquals(left.canonicalValue(), right.canonicalValue(),
+                "代表值相同、逐案系数不同的两个参数给出了同一个 canonicalValue。"
+                        + "后果：canonicalInputParts 描述不出这次改动，"
+                        + "指纹对逐案系数的覆盖只剩「算式恰好把它反映进结果值」这一条偶然的路");
+
+        // 🔴 而且它是<b>因为逐案系数</b>才不同的，不是碰巧：文本里要读得出那两个数
+        assertTrue(left.canonicalValue().contains("0.9700"), left.canonicalValue());
+        assertTrue(left.canonicalValue().contains("1.0300"), left.canonicalValue());
+
+        // 🔴 与「压根没有逐案系数」那一支也分得开：同一个代表值 1.0000，
+        //    一个是「53 项因素聚合出来的 1.0000」、一个是「参数库里手填的 1.0000」，
+        //    而它们在算式上不是一回事（前者每个案例各走各的）
+        assertNotEquals(left.canonicalValue(),
+                frozen("adj_location", left.numValue(), null, null).canonicalValue(),
+                "有逐案系数与没有逐案系数的 canonicalValue 相同 —— "
+                        + "于是「冻结时录了因素明细」这件事在指纹里查不出来");
+    }
+
     /**
      * 重算一份 SHA-256，形状与 {@code QlzgCalcNumbers#fingerprint} 逐字对齐
      *
@@ -463,6 +580,93 @@ class QlzgCalcDeterminismTest extends BaseMockitoUnitTest {
         row.setBuildingArea(buildingArea == null ? null : new BigDecimal(buildingArea));
         row.setTransactionDate(LocalDate.of(2025, 6, 1));
         return row;
+    }
+
+    /**
+     * 🔴 逐案系数那一组的夹具：两个案例、<b>不同的</b>成交价
+     *
+     * <p>⚠️ 两个案例的价格刻意<b>不同</b>（1500000/100 与 1600000/100）：
+     * 比较法第 3 步是算术平均，而平均是<b>线性</b>的 ——
+     * 两个案例单价相同时 {@code mean(单价 × 系数)} 恒等于 {@code 单价 × mean(系数)}，
+     * 于是「两组系数的代表值相同」会顺带让「两组评估值也相同」，
+     * 断言 ④ 就再也测不出算式到底有没有走逐案通道。价格不同才有：
+     * {@code 15000×0.9700} 与 {@code 16000×1.0300} 的平均是 15515，
+     * 而 {@code 15000×0.9800} 与 {@code 16000×1.0200} 的平均是 15510
+     *
+     * <p>🔴 {@code source_type} 必须<b>显式</b>覆成 {@code FACTOR_DERIVED}：
+     * {@link #base(String)} 默认写 {@code ORG_INTERNAL}，而
+     * {@code QlzgCalcEngineServiceImpl#perCaseCoefficients} 与
+     * {@code MarketComparisonMethod#requirePerCaseCoefficients} 都拿它作判据。
+     * 不覆的话引擎会<b>静默忽略</b> {@code frozen_value_json}、两组都回落到 1.0000，
+     * 本用例在断言 ③ 上红 —— 而那个红与它真正要防的失效形状毫无关系，
+     * 下一个人会把它当噪音改掉
+     */
+    private EngineCommand perCaseCommand(String coefficientForSortOne, String coefficientForSortTwo) {
+        BigDecimal one = new BigDecimal(coefficientForSortOne);
+        BigDecimal two = new BigDecimal(coefficientForSortTwo);
+
+        QlzgParamSnapshotDO location = base("adj_location");
+        location.setSourceType(QlzgParamSourceTypeEnum.FACTOR_DERIVED.getType());
+        // 🔴 键是【名次】不是 caseId（纠正 5）：caseId 是自增编号，进指纹会让
+        //    「同一份口径重新确认一次再跑」被判成「结果变了」，报告被标 STALE、R35 判 BLOCK
+        Map<String, Object> bySort = new LinkedHashMap<>();
+        bySort.put("1", plain(one));
+        bySort.put("2", plain(two));
+        location.setFrozenValueJson(bySort);
+        // 代表值 = 两个案例系数的算术平均。🔴 两组夹具刻意让这个数【相同】，
+        //    这正是漏扩 canonicalValue 时的失效形状
+        location.setFrozenValueNum(QlzgFactorAggregator.representative(List.of(one, two), 4));
+
+        return command(MARKET_COMPARISON,
+                attrs("building_area", "120.00", "area_type", "BUILDING"),
+                List.of(num("adj_transaction", "1.00"),
+                        num("adj_market_time", "1.00"),
+                        location,
+                        num("adj_physical", "1.00"),
+                        num("adj_equity", "1.00")),
+                List.of(scored(11L, 1, caseRow("1500000", null, "100")),
+                        scored(12L, 2, caseRow("1600000", null, "100"))));
+    }
+
+    /**
+     * 直接造一个 {@link FrozenParam}，<b>绕开</b>引擎装配
+     *
+     * <p>🔴 纠正 6 那一侧钉的是 {@code canonicalValue()} 的<b>字面量</b>，
+     * 中间多一层装配就多一处「测试对了、实现错了」的缝：
+     * 装配方（{@code assembleContext}）会按 {@code param_schema} 声明的 scale 归一，
+     * 而 {@link #stubCategory} 刻意返回空的 schema —— 于是那条路测的是「不归一时」的形状，
+     * 换个品类配置期望值就得跟着改。直接构造则与配置无关
+     *
+     * <p>⚠️ {@code scale} 给 4 / {@code rounding} 给 {@code HALF_UP}：
+     * 这两项<b>不参与</b> {@code canonicalValue()}（归一化发生在装配那一刻，不在 record 里），
+     * 所以给什么都不影响断言 —— 给一个真实值只是为了不让下一个人以为它参与了
+     */
+    private static FrozenParam frozen(String key, BigDecimal numValue, String strValue,
+                                      Map<Integer, BigDecimal> jsonValue) {
+        return new FrozenParam(null, key, numValue, strValue, jsonValue,
+                QlzgParamSourceTypeEnum.ORG_INTERNAL.getType(), "演示依据", 4, "HALF_UP");
+    }
+
+    /**
+     * {@link FrozenParam} 那一侧的逐案系数形状：名次 → 系数
+     *
+     * <p>⚠️ 与 {@link #perCaseCommand} 里那个 {@code Map<String, Object>}（DO 的
+     * {@code frozen_value_json} 列的形状，键是字符串）<b>不是</b>同一个类型 ——
+     * 两者之间的转换正是 {@code QlzgCalcEngineServiceImpl#perCaseCoefficients} 干的活，
+     * 而它已经被那个走引擎的用例覆盖了
+     */
+    private static Map<Integer, BigDecimal> perCase(String forSortOne, String forSortTwo) {
+        Map<Integer, BigDecimal> map = new LinkedHashMap<>();
+        map.put(1, new BigDecimal(forSortOne));
+        map.put(2, new BigDecimal(forSortTwo));
+        return map;
+    }
+
+    /** 🔴 代表值走<b>生产代码</b>算，不在测试里重算一遍平均：
+     *  重算一次的话「平均的口径改了」这件事就没人发现了 */
+    private static BigDecimal representative(String forSortOne, String forSortTwo) {
+        return QlzgFactorAggregator.representative(
+                List.of(new BigDecimal(forSortOne), new BigDecimal(forSortTwo)), 4);
     }
 
 }

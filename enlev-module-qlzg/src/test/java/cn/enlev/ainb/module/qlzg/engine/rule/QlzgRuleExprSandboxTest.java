@@ -99,6 +99,45 @@ class QlzgRuleExprSandboxTest {
                         + "见脚本 22 对 R27 的做法。");
     }
 
+    // ------------------------------------- 三层章节码：连字符归一是不是真的够用
+
+    @Test
+    @DisplayName("🔴 三层章节码 S07-1-1：归一成 S07_1_1 之后 aviator 认，而带连字符的真码编译不过")
+    void aThirdLevelSectionCodeCompilesOnlyAfterTheHyphenIsNormalized() {
+        // 🔴🔴 这一条是【灌种子之前】必须先过的关，跳过它可能浪费一天。
+        //    章节树要加第三层（S07-1 的七个测算子节，脚本 35），于是 envCodeOf
+        //    会产出 sections.S07_1_1.textLen 这种【双下划线】的键。
+        //    既有的 6 个连字符码只归一出【一个】下划线（S07-1 → S07_1），
+        //    所以「归一之后 aviator 认」这件事此前【从来没有被三层码验证过】。
+        //
+        //    若 aviator 把 `_1_1` 里的某一段读成数字或运算符，编译就会失败 →
+        //    QlzgRuleRunner 把【读它的那条规则】判 FAILED → 整次复核 FAILED →
+        //    报告定不了稿，而报错指向引擎、不指向规则，
+        //    排查的人会去翻沙箱与 aviator 版本，不会想到是章节码的形状。
+        Map<String, Object> env = new LinkedHashMap<>();
+        env.put("sections.S07_1_1.textLen", 420);
+
+        Expression normalized = sandbox.compile("R49", "sections.S07_1_1.textLen > 0");
+        assertTrue(sandbox.evalPassed("R49", normalized, env),
+                "归一后的三层码必须能求值成 true");
+
+        // 🔴 反向也要走一遍：只断言 true 的话，一个恒返回 true 的沙箱也是绿的
+        env.put("sections.S07_1_1.textLen", 0);
+        assertFalse(sandbox.evalPassed("R49", normalized, env),
+                "同一表达式在 0 字时必须求值成 false —— 否则「判空」这件事根本不存在");
+
+        // 🔴 归一【是有用的】：库里那个真码直接写进 expr 会编译失败。
+        //    少了这半条，上半条就只证明「沙箱认双下划线」，
+        //    而不证明「envCodeOf 那道转换是承重的」——
+        //    于是下一个人可能把 envCodeOf 当成多余的装饰删掉，
+        //    删完编译期不报错（它只是字符串替换），
+        //    运行期才在【每一条读章节事实的规则】上炸
+        ServiceException ex = assertThrows(ServiceException.class,
+                () -> sandbox.compile("R49", "sections.S07-1-1.textLen > 0"));
+        assertEquals(ErrorCodeConstants.REVIEW_RULE_EXPR_INVALID.getCode(), ex.getCode(),
+                "带连字符的真码必须编译失败，实际是：" + ex.getMessage());
+    }
+
     // ------------------------------------------------- 「查不到就抛」那一半
 
     @Test
@@ -583,7 +622,7 @@ class QlzgRuleExprSandboxTest {
         assertEquals(55, banOnly.length(), "这段夹具的长度就是 R08 前半判据要过的那个数");
         QlzgRuleFacts facts = new QlzgRuleFacts(
                 Map.of("calc.determinationReasonLen", (Object) banOnly.length()),
-                banOnly, null);
+                new QlzgRuleRawInputs(banOnly, "", "", null, null, null));
         Map<String, Object> params = Map.of("minLen", (Object) 50,
                 QlzgRuleFacts.PARAM_BAN_PHRASES, List.of("经综合分析", "综合确定"));
         Set<String> needed = Set.of("calc.determinationReasonLen",
@@ -607,7 +646,7 @@ class QlzgRuleExprSandboxTest {
         String substantive = "经综合分析，收益法结果更贴近本类资产的市场表现，故取其作为最终结论。";
         QlzgRuleFacts okFacts = new QlzgRuleFacts(
                 Map.of("calc.determinationReasonLen", (Object) substantive.length()),
-                substantive, null);
+                new QlzgRuleRawInputs(substantive, "", "", null, null, null));
         Map<String, Object> okEnv = okFacts.envFor(
                 Map.of("minLen", (Object) 30, QlzgRuleFacts.PARAM_BAN_PHRASES,
                         List.of("经综合分析", "综合确定")), needed);

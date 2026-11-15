@@ -503,23 +503,31 @@ public class QlzgReportServiceImpl implements QlzgReportService {
         if (Boolean.TRUE.equals(report.getComposeStale())) {
             throw exception(REPORT_COMPOSE_STALE, report.getReportNo());
         }
-        // 🔴 三列任一为 NULL = 这一份成文产物【没有】闸 B 的测量记录，一律不放行。
+        // 🔴 五列任一为 NULL = 这一份成文产物【没有】闸 B 的测量记录，一律不放行。
         //    NULL 只可能来自两种情形：① 还没成过文 —— 走不到这里，上面那道
-        //    REPORT_WORD_FILE_MISSING 先拦；② 成文于脚本 21 / 23 给后两列补位之前 ——
-        //    那两列当时是 NOT NULL DEFAULT 0，存量行拿到的是一个【看起来像测量结果】的 0，
-        //    而它们的 docx 从来没被 scanner 扫过、也从来没被渲染模型数过缺值。
-        //    脚本 31 把它们清成了 NULL，让这件事在库里【可辨认】。
+        //    REPORT_WORD_FILE_MISSING 先拦；② 成文于脚本 21 / 23 / 43 给后几列补位之前 ——
+        //    那几列当时是 NOT NULL DEFAULT 0（43 那两列压根不存在），存量行拿到的是一个
+        //    【看起来像测量结果】的 0，而它们的 docx 从来没被 scanner 扫过、
+        //    也从来没被渲染模型数过缺值、更没被纸上残留探测器看过一眼。
+        //    脚本 31 把前两批清成了 NULL，脚本 43 让第三批【生下来就是 NULL】，
+        //    都是为了让这件事在库里【可辨认】。
         // 🔴 此前这里写的是 `== null ? 0`，等于替那一批宣称「测过了、一个都没有」，
         //    而前端 valueMissingText / placeholderRemainingText 对 null 一律显示「—」——
         //    一个说不知道、一个说干净，而定稿读的是这一个。
         //    那个诚实的前端分支此前【不可达】（列是 NOT NULL），脚本 31 之后才真的能走到。
-        // 🔴 出路是重新成文一次：updateComposeCounts 无条件把三列一次写完，
+        // 🔴 R55 那两列【必须】进这道 NULL 闸，理由与上面逐字相同而后果更重：
+        //    装载器对它们走 `zeroIfNull`，于是 NULL 会变成 0，而 R55 的 expr 是 `== 0` ——
+        //    「没测过」与「纸上是干净的」在 env 里长得一模一样，R55 对全部存量报告【恒绿】，
+        //    而一条恒绿的 BLOCK 比没有这条规则更坏（评估师会因为它从来不响而认为平台在装样子）
+        // 🔴 出路是重新成文一次：updateComposeCounts 无条件把五列一次写完，
         //    所以成文之后 NULL 必然消失。刻意【不】在这里替它补测（把 docx 读回来重扫），
         //    理由见 REPORT_COMPOSE_COUNTS_UNMEASURED 的注释：那要凿开架构守卫 A2
         Integer remaining = report.getPlaceholderRemaining();
         Integer scanHits = report.getPlaceholderScanHits();
         Integer valueMissing = report.getValueMissingCount();
-        if (remaining == null || scanHits == null || valueMissing == null) {
+        if (remaining == null || scanHits == null || valueMissing == null
+                || report.getEmptyPlaceholderCount() == null
+                || report.getMarkMissingCount() == null) {
             throw exception(REPORT_COMPOSE_COUNTS_UNMEASURED, report.getReportNo());
         }
         if (remaining > 0 || scanHits > 0) {
@@ -541,6 +549,15 @@ public class QlzgReportServiceImpl implements QlzgReportService {
             // 🔴 这一道同样与复核档位【无关】，理由见 REPORT_VALUE_MISSING 的注释
             throw exception(REPORT_VALUE_MISSING, report.getReportNo(), valueMissing);
         }
+        // 📌 上面那道 NULL 闸读进来的 R55 两列（empty_placeholder_count / mark_missing_count）
+        //    在这里【刻意不】各起一道出稿期闸：它们的闸是复核规则 R55（BLOCK），走的是下面的闸 C。
+        //    ⚠️ 这与它上面那道的差别是有意的、也是要被人看见的：闸 C 是四道闸里
+        //    【唯一可降级】的一道，所以 ADVISORY / OFF 档的机构定稿时不看这两个数。
+        //    不在此另起一道的理由是「同一次判定不该有两个出口」——
+        //    再写一个 `count > 0 就抛` 的话，配置页上那句「不拦定稿」对这一维就是假的，
+        //    而评估师看不出假在哪（他会认为是降级功能坏了，进而要求把整个复核关掉）。
+        //    🔴 真要把它升成与档位无关的硬伤，改的是【这里加一道闸 + R55 降级为留痕】，
+        //    两处一起改；只加这一处会得到「同一件事报两种错」。
         // 🔴 I6-a 往出稿期闸 B 里加的这一道：报告上每一个【数字】都要答得出出处（§11.8.3）
         //    放在缺值闸【之后】：一格还没填值的时候它必然也没有溯源，
         //    先报本闸的话评估师会去「挂依据」，而那一格压根没有值可挂 —— 两个来回。
@@ -991,13 +1008,37 @@ public class QlzgReportServiceImpl implements QlzgReportService {
      * 是父行<b>插完之后</b>才有的自增主键，批量插的话拿不到它
      * （MP 的批量回填只在 {@code useGeneratedKeys} 生效时可靠，
      * 而依赖它就是把「树建对了」这件事交给驱动实现）。
-     * 一棵树十几到二十几行，逐条插的开销在这里不是问题。
+     * 一棵树三四十行，逐条插的开销在这里不是问题。
      *
      * <p>🔴 幂等：{@code report_id} 上已经有章节就不再实例化。
      * 这不是防御式编程，{@code QlzgReportSectionMapper#selectByReportIdAndSectionCode}
      * 的注释把这条写成了<b>它自己</b>的防线 ——「真正的防线是实例化时的幂等」，
      * 而 {@code section_code} 在库上<b>没有</b>唯一键：实例化两遍不报错，
      * 表现是章节列表里每一节都出现两次，而那个方法命中多行时取哪一行是不确定的。
+     *
+     * <h3>🔴🔴 走<b>任意深度</b>，不是两层 —— 少一层是<b>静默</b>的</h3>
+     * 这里原先是「外层 {@code schema.nodes()} + 内层 {@code node.children()}」的两层循环。
+     * 1.0 的树最深两层，所以那个写法<b>从来没错过</b>；2.0 加了第三层
+     * （S07-1 的七个测算子节 S07-1-1…S07-1-7），于是那 7 节<b>静默不进
+     * {@code qlzg_report_section}</b>。
+     *
+     * <p>🔴 「静默」是这段的要害，链条上没有一处会响：
+     * <ul>
+     * <li>{@code QlzgSectionFactExtractor#treeDiff} 只对 <b>{@code required=true}</b>
+     *     的缺行计 {@code missingRequiredCount}，而那七节按业务判据是
+     *     {@code required=false}（它们只在技术报告里出现，结果报告不实例化）—— 一个都不报；</li>
+     * <li>正文是照<b>模板 docx 的占位符</b>渲的、不照章节行走，
+     *     所以纸上那七节<b>照样出现</b>。</li>
+     * </ul>
+     * 得到的状态是「<b>正文里有这一节、章节树里没有</b>」：评估师在工作台上点不到它、
+     * {@code sections.S07_1_1.textLen} 恒为 0、任何读它的规则恒误判，
+     * 而报告照出、闸 B 照过、定稿照成。
+     *
+     * <p>⚠️ 反过来<b>不要</b>用「把新子节标成 {@code required=true}」去让 R01 帮忙抓漏插：
+     * 那会得到一条<b>谁都修不好</b>的 BLOCK（代码压根不插那些行），
+     * 报告永远定不了稿，而报错指向 R01、真因在实例化。
+     *
+     * @return 本次插入的行数；已实例化过则返回 0
      */
     private int instantiateSections(Long reportId, QlzgSectionSchema schema) {
         Long existing = reportSectionMapper.selectCountByReportId(reportId);
@@ -1008,18 +1049,31 @@ public class QlzgReportServiceImpl implements QlzgReportService {
         }
         int count = 0;
         for (QlzgSectionSchema.Node node : schema.nodes()) {
-            QlzgReportSectionDO parent = newSection(reportId, null, node, node.code());
-            reportSectionMapper.insert(parent);
-            count++;
-            for (QlzgSectionSchema.Node child : node.children()) {
-                // 🔴 schemaPath 用【码】路径（S07/S07-1）不用下标路径，
-                //    理由写在 QlzgReportSectionDO#schemaPath 的注释里：
-                //    sort 用 10 的倍数正是为了「给品类子节留插入位」，
-                //    也就是说【插入是预期会发生的】，而下标路径一插入就全体错位
-                reportSectionMapper.insert(newSection(reportId, parent.getId(), child,
-                        node.code() + "/" + child.code()));
-                count++;
-            }
+            count += insertSectionTree(reportId, null, node, node.code());
+        }
+        return count;
+    }
+
+    /**
+     * 插一行，再递归插它的<b>全部</b>后代
+     *
+     * <p>🔴 {@code schemaPath} 用<b>码</b>路径（{@code S07/S07-1/S07-1-1}）不用下标路径，
+     * 理由写在 {@code QlzgReportSectionDO#schemaPath} 的注释里：
+     * sort 用倍数编号正是为了「给品类子节留插入位」，
+     * 也就是说<b>插入是预期会发生的</b>，而下标路径一插入就全体错位。
+     *
+     * @param parentPath 父行的码路径，顶层传节点自己的码
+     * @return 本子树插入的行数（含自己）
+     */
+    private int insertSectionTree(Long reportId, Long parentId,
+                                  QlzgSectionSchema.Node node, String parentPath) {
+        QlzgReportSectionDO row = newSection(reportId, parentId, node, parentPath);
+        reportSectionMapper.insert(row);
+        int count = 1;
+        for (QlzgSectionSchema.Node child : node.children()) {
+            // 🔴 row.getId() 是 insert 回填的自增主键，必须在这一行的 insert【之后】才读
+            count += insertSectionTree(reportId, row.getId(), child,
+                    parentPath + "/" + child.code());
         }
         return count;
     }

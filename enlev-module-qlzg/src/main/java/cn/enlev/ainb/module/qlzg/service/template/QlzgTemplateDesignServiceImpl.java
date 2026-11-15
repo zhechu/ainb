@@ -146,18 +146,22 @@ public class QlzgTemplateDesignServiceImpl implements QlzgTemplateDesignService 
     private static final int MAX_LISTED_FINDINGS = 5;
 
     /**
-     * 平台按当前规则集重发预置模板时写进 {@code change_note} 的那一句
+     * 平台重发预置模板时写进 {@code change_note} 的那一句的固定前后缀
      *
-     * <p>🔴 它<b>必须</b>非空：{@link #doPublish} 对 {@code versionNo > 1} 强制要求变更说明
-     * （{@code TEMPLATE_CHANGE_NOTE_REQUIRED}），而这一条路上没有任何人在界面上填它。
-     * 写一句机器生成的实话，好过为它去松 {@code doPublish} 那条纪律 ——
-     * 「第 2 版起必须说一句改了什么」是三年后回看版本历史的唯一线索，
-     * 而这一版恰恰是<b>没有人操作</b>就换掉的那一版，最需要留一句话
+     * <p>🔴 中间那一段<b>由实际命中的判据拼出来</b>（见
+     * {@link #republishPresetWhenItLagsBehindTheCategory}），不是一句写死的话：
+     * 这一版是<b>没有人操作</b>就换掉的，三年后回看版本历史的人只有这一句可读，
+     * 而「缺了章节位置」与「章节树升了版本」是两件不同的事、要去改的地方也不同。
+     *
+     * <p>🔴 拼出来的整句<b>必须</b>非空：{@link #doPublish} 对 {@code versionNo > 1}
+     * 强制要求变更说明（{@code TEMPLATE_CHANGE_NOTE_REQUIRED}），
+     * 而这一条路上没有任何人在界面上填它。
+     * 写一句机器生成的实话，好过为它去松 {@code doPublish} 那条纪律
      */
-    private static final String PRESET_GATE_B_CHANGE_NOTE =
-            "平台按当前启用中的拦截规则重新生成了这一版：旧版缺了规则要读的章节位置，"
-                    + "用旧版出的报告会被闸 C 按 BLOCK 拦住定稿，而章节树随版本行冻结、改不了。"
-                    + "已经用旧版出的报告不受影响（它们钉的是自己那一版）";
+    private static final String PRESET_REPUBLISH_NOTE_PREFIX =
+            "平台按当前的品类定义重新生成了这一版：";
+    private static final String PRESET_REPUBLISH_NOTE_SUFFIX =
+            "。已经用旧版出的报告不受影响（它们钉的是自己那一版），旧版本行一个字不动";
 
     @Resource
     private QlzgTemplateMapper templateMapper;
@@ -819,9 +823,9 @@ public class QlzgTemplateDesignServiceImpl implements QlzgTemplateDesignService 
                 if (presetUsable(existing)) {
                     // 🔴 幂等：已经有机构在用的那份字节被换掉的话，
                     //    他们下一份报告的版式会在【没有任何人操作】的情况下变化。
-                    //    唯一的例外是这一份【过不了今天的闸 B】，那已经不是「换版式」
+                    //    唯一的例外是这一份【落后于今天的品类定义】，那已经不是「换版式」
                     //    而是「修一个平台自己造出来的死角」，见那个方法的注释
-                    if (!republishPresetWhenItFailsGateB(existing, facts, preset)) {
+                    if (!republishPresetWhenItLagsBehindTheCategory(existing, facts, preset)) {
                         log.info("[doGeneratePlatformPresets][品类({}) 的{}平台公共模板已存在（编号 {}），跳过]",
                                 category.getCategoryCode(), preset.reportType().getDescription(),
                                 existing.getId());
@@ -854,9 +858,9 @@ public class QlzgTemplateDesignServiceImpl implements QlzgTemplateDesignService 
      * 反过来，「删掉重建」安全性不靠这个判据，靠的是 {@code is_published = 0}
      * 已经被 {@code createReport} 当成硬条件挡在门外（见调用处注释）。
      *
-     * <p>⚠️ 它判的是<b>形状</b>不是<b>内容</b>：一份 {@code PASSED} 的旧版照样可能过不了
-     * <b>今天的</b>闸 B（规则集启停过、品类章节树升级过），那一条由
-     * {@link #republishPresetWhenItFailsGateB} 单独判，🔴 <b>不要</b>并到这里来 ——
+     * <p>⚠️ 它判的是<b>形状</b>不是<b>内容</b>：一份 {@code PASSED} 的旧版照样可能落后于
+     * <b>今天的</b>品类定义（规则集启停过、章节树升级过），那一条由
+     * {@link #republishPresetWhenItLagsBehindTheCategory} 单独判，🔴 <b>不要</b>并到这里来 ——
      * 「重发一版」要求版本行不可变、已出的报告不受影响，
      * 「删掉重建」要求没有任何报告引用过它，两者共用一个判据就会互相借走对方的安全前提
      */
@@ -910,7 +914,7 @@ public class QlzgTemplateDesignServiceImpl implements QlzgTemplateDesignService 
     }
 
     /**
-     * 一份<b>已发布</b>的平台公共模板过不了今天的闸 B ② 第二半时，
+     * 一份<b>已发布</b>的平台公共模板落后于<b>今天的</b>品类定义时，
      * 按当前工厂重新出一份字节、发布成<b>新的一版</b>
      *
      * <h3>🔴 为什么必须有这一条：平台模板没有任何别的出口</h3>
@@ -926,63 +930,110 @@ public class QlzgTemplateDesignServiceImpl implements QlzgTemplateDesignService 
      * 改个抬头、点发布，拿到的是闸 B 的一串阻断项，
      * 而排查方向会整个跑到他自己那份 Word 上去。
      *
-     * <h3>🔴 判据<b>刻意窄</b>：只看 {@code MISSING_RULE_DEMANDED_SECTION} 这一种</h3>
-     * 不是「有任何阻断项就重发」，两个理由：
-     * <ul>
-     * <li><b>它不会反复重发</b>。工厂拿的 {@code demandedCodes} 与闸 B 这一道拿的是
-     *     调用方<b>同一次装载</b>的同一批规则（见 {@link #doGeneratePlatformPresets} 里那句注释），
+     * <h3>🔴 判据是两条，都是「这一行是为旧的品类定义建的」</h3>
+     * <ol>
+     * <li><b>闸 B ② 第二半</b>：{@code MISSING_RULE_DEMANDED_SECTION}。
+     *     工厂拿的 {@code demandedCodes} 与闸 B 这一道拿的是调用方<b>同一次装载</b>的
+     *     同一批规则（见 {@link #doGeneratePlatformPresets} 里那句注释），
      *     所以工厂出的字节按构造就过得了这一道 ——
      *     {@code QlzgPlatformTemplateFactoryTest} 的「结果报告按规则要的节长出位置」钉着这件事。
-     *     重发一次，下次启动判据即为假；</li>
-     * <li><b>别的阻断项不是重发能修的</b>。品类 {@code param_schema} 漂了、章节树升级了，
-     *     重发一份工厂字节同样过不了 —— 那要去品类页面上改。
-     *     把判据放宽的话，一个真问题会变成每次启动都重发一次、每次都失败的一行噪音。</li>
-     * </ul>
+     *     重发一次，下次启动这一条即为假；</li>
+     * <li><b>章节树版本漂了</b>：行上的 {@code section_schema_version} 与品类当前那份不等。
+     *     🔴 这一条是 2.0 落地时<b>唯一</b>会命中的：树从 23 节长到 38 节之后，
+     *     那份 1.0 的模板字节里没有 S05A / S16 / S17 / S18 / S19、也没有 S07-1 的七个子节，
+     *     而 runner 的幂等键<b>不含</b>版本号（{@link #findPlatformPreset} 只按
+     *     品类 + 交付物类型找），于是它会一路静默跳过，前端只看到 1.0，
+     *     §11.17.4「复制公共模板再改」这条被 V5 标成要做得最顺的路径第一步就是坏的。
+     *     收敛靠<b>两处</b>回写：{@link #remap} 把当前版本号写回行上，
+     *     {@link #doPublish} 在事务里再写一次（那一处的本意是让版本行与模板行
+     *     记着同一个版本号）。所以重发一次之后这一条即为假 ——
+     *     <b>不要</b>把那两句 {@code setSectionSchemaVersion} 当成可有可无的登记动作删掉，
+     *     删了就是每次启动都重发一版、每次白上传一份收不回来的 docx。</li>
+     * </ol>
+     * 🔴 <b>刻意不是</b>「有任何阻断项就重发」。品类 {@code param_schema} 漂了这一类阻断项
+     * 重发一份工厂字节同样过不了 —— 那要去品类页面上改；
+     * 把它算进判据的话，一个真问题会变成每次启动都重发一次、每次都失败的一行噪音。
+     * ⚠️ 本节此前写的「章节树升级了，重发一份工厂字节同样过不了」是<b>错的</b>，
+     * 那正是上面第 2 条推翻的那一句：工厂是<b>从当前树</b>生成字节的，
+     * 所以树升级恰好是重发<b>能</b>修的那一类。
      *
      * <h3>🔴 判定<b>不读字节</b>；重发前先把新字节在内存里过一遍闸 B</h3>
-     * 判据那三个输入里，映射是模板行上的 {@code json} 列、章节树与规则集已随
-     * {@code facts} 装载好，所以走 {@link QlzgTemplateGateB#ruleDemandedSectionFindings} 就够。
-     * 这一列至今仍是发布那一刻的映射，因为平台模板不可改（上面那六个入口全被拦）。
+     * 判据那几个输入里，映射与版本号是模板行上的列、章节树与规则集已随
+     * {@code facts} 装载好，所以走 {@link QlzgTemplateGateB#ruleDemandedSectionFindings}
+     * 加一次版本号比对就够。
+     * 映射那一列至今仍是发布那一刻的映射，因为平台模板不可改（上面那六个入口全被拦）。
      * 而重发那一步<b>先</b>用 {@link #staticVerdict} 判新字节、<b>过了才上传</b>：
      * 反过来的话一份过不了闸的新字节会在每次启动时白占一份对象存储
      * （{@code FileApi} 没有删除方法），而 {@code doPublish} 抛的
      * {@code TEMPLATE_PLACEHOLDER_NOT_CLOSED} 会被 Runner 吞成一行日志。
      *
      * @param facts 调用方那一次装载的品类事实，工厂与闸 B 共用它
-     * @return 发布了新的一版返回 {@code true}；这份过得了今天的闸 B、
+     * @return 发布了新的一版返回 {@code true}；这一行跟得上今天的品类定义、
      *         或工厂的新字节自己也过不了，返回 {@code false}
      */
-    private boolean republishPresetWhenItFailsGateB(QlzgTemplateDO existing, CategoryFacts facts,
-                                                    QlzgPlatformTemplateFactory.Preset preset) {
-        List<QlzgClosureFinding> stale = QlzgTemplateGateB.ruleDemandedSectionFindings(
+    private boolean republishPresetWhenItLagsBehindTheCategory(
+            QlzgTemplateDO existing, CategoryFacts facts,
+            QlzgPlatformTemplateFactory.Preset preset) {
+        List<QlzgClosureFinding> staleSections = QlzgTemplateGateB.ruleDemandedSectionFindings(
                 QlzgFieldMapping.fromMap(existing.getFieldMapping()),
                 facts.sectionSchema(), facts.runnableRules());
-        if (stale.isEmpty()) {
+        String recordedVersion = existing.getSectionSchemaVersion();
+        String currentVersion = facts.sectionSchema().schemaVersion();
+        boolean treeUpgraded = !Objects.equals(recordedVersion, currentVersion);
+        if (staleSections.isEmpty() && !treeUpgraded) {
             return false;
         }
+        List<String> reasons = stalenessReasons(staleSections, treeUpgraded,
+                recordedVersion, currentVersion);
         QlzgPlaceholderScanner.ScanResult fresh =
                 scanBytes(existing.getTemplateName(), preset.docx());
         QlzgClosureResult closure =
                 staticVerdict(existing, fresh, QlzgFieldMapping.empty()).closure();
         if (!closure.passed()) {
-            log.error("[republishPresetWhenItFailsGateB][平台公共模板({}) 有 {} 处「规则要读的章节"
-                            + "没有位置」，但工厂重出的新字节自己也过不了闸 B（{}），本次不替换它。"
+            log.error("[republishPresetWhenItLagsBehindTheCategory][平台公共模板({}) {}，"
+                            + "但工厂重出的新字节自己也过不了闸 B（{}），本次不替换它。"
                             + "旧版继续可用，只是用它出的报告会卡在闸 C —— 要修的是品类定义]",
-                    existing.getId(), stale.size(), closure.summarize(MAX_LISTED_FINDINGS));
+                    existing.getId(), String.join("；", reasons),
+                    closure.summarize(MAX_LISTED_FINDINGS));
             return false;
         }
         Long fileId = uploadDocx(preset.docx(),
                 safeFileName(existing.getTemplateName() + QlzgDocxIo.DOCX_EXTENSION));
+        // 🔴 remap 把 file_id / field_mapping / section_schema_version / 闸 B 结论
+        //    一起写回那一行，上面那条版本判据因此收敛（见方法注释第 2 条）
         remap(existing, fresh, QlzgFieldMapping.empty(), fileId);
-        // 🔴 重读一次：remap 刚把 file_id / field_mapping / 闸 B 结论写回那一行，
+        // 🔴 重读一次：remap 刚把那几个列写回那一行，
         //    而 doPublish 发布的是【行上】那份草稿，不是手里这个旧对象
-        QlzgTemplateDesignResult.Published published =
-                doPublish(requireVisible(existing.getId()), PRESET_GATE_B_CHANGE_NOTE);
-        log.warn("[republishPresetWhenItFailsGateB][平台公共模板({}) 已重发为第 {} 版："
-                        + "旧版缺 {} 处规则要读的章节位置。旧版本行一个字不动，"
-                        + "钉着它的报告继续用旧版]",
-                existing.getId(), published.versionNo(), stale.size());
+        QlzgTemplateDesignResult.Published published = doPublish(requireVisible(existing.getId()),
+                PRESET_REPUBLISH_NOTE_PREFIX + String.join("；", reasons)
+                        + PRESET_REPUBLISH_NOTE_SUFFIX);
+        log.warn("[republishPresetWhenItLagsBehindTheCategory][平台公共模板({}) 已重发为第 {} 版：{}。"
+                        + "旧版本行一个字不动，钉着它的报告继续用旧版]",
+                existing.getId(), published.versionNo(), String.join("；", reasons));
         return true;
+    }
+
+    /**
+     * 把命中的判据说成人话，同时喂给日志与 {@code change_note}
+     *
+     * <p>🔴 两处共用同一个清单是刻意的：{@code change_note} 是这一版<b>唯一</b>的来历记录
+     * （版本行不可变，事后改不了），而日志会被轮转掉。
+     * 两边各写一句话的话，三年后对不上的是那句没进档案的
+     */
+    private static List<String> stalenessReasons(List<QlzgClosureFinding> staleSections,
+                                                boolean treeUpgraded, String recordedVersion,
+                                                String currentVersion) {
+        List<String> reasons = new ArrayList<>(2);
+        if (!staleSections.isEmpty()) {
+            reasons.add("旧版缺了 " + staleSections.size() + " 处规则要读的章节位置，"
+                    + "用旧版出的报告会被闸 C 按 BLOCK 拦住定稿，而章节树随版本行冻结、改不了");
+        }
+        if (treeUpgraded) {
+            reasons.add("品类的章节树已从 " + (recordedVersion == null ? "（未记录版本）"
+                    : recordedVersion) + " 升到 " + currentVersion + "，"
+                    + "旧版是按前一棵树生成的，纸上少掉的章节只有重发一版才补得回来");
+        }
+        return reasons;
     }
 
     private String presetSectionVersion(QlzgCategoryDO category) {

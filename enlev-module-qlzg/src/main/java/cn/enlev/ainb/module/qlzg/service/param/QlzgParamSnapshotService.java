@@ -3,7 +3,9 @@ package cn.enlev.ainb.module.qlzg.service.param;
 import cn.enlev.ainb.module.qlzg.controller.admin.param.vo.QlzgParamSnapshotChangeReqVO;
 import cn.enlev.ainb.module.qlzg.dal.dataobject.param.QlzgParamSnapshotDO;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,6 +37,36 @@ import java.util.Set;
  * I3-c 的 {@code QlzgCalculationService} 在自己的事务里调它 ——
  * 🔴 <b>那是 I3-c 欠下的一笔账，与本模块 {@code bindReport} 那三处同一性质</b>，
  * 漏调的后果是「测算跑出来了，而口径没有冻结」，D5 的判据③（R35 的前提）当场不成立。
+ *
+ * <h3>🔴 有因素明细时，{@code adj_*} 的值是<b>聚合出来的</b>，不是抄参数库</h3>
+ * 比较法的五个修正系数（{@code adj_transaction} / {@code adj_market_time} / {@code adj_location}
+ * / {@code adj_physical} / {@code adj_equity}，⚠️ 第二个键是 {@code adj_market_time} 不是 {@code adj_market}，
+ * 脚本 06 的 {@code param_schema} 与 {@code MarketComparisonMethod.STEPS} 都是这个拼法）在参照件里是<b>每个案例一套</b>
+ * （区位 103 / 101 / 98，实物 104 / 104 / 99），而参数库里那一行只是一个标量。
+ * 所以冻结那一刻要做三件事，全部落在<b>同一条 insert</b> 里：
+ * <ol>
+ *   <li>{@code frozen_value_json} = {@code 名次 → 该案例的修正系数}，由
+ *       {@code QlzgFactorAggregator} 从 {@code qlzg_case_adjustment} 的
+ *       53 项因素系数算出（{@code C_k = Σc_f − (n_k − 1) × 100}，系数 {@code = 100 ÷ C_k}）；</li>
+ *   <li>{@code frozen_value_num} = 各案例系数的<b>算术平均</b>（代表值）。
+ *       🔴 它<b>只</b>用于参数确认页的预填与 {@code missingInputs} 的判空，
+ *       <b>算式一律走逐案通道</b>，所以取平均不会让三个案例共用一个系数；</li>
+ *   <li>{@code source_type = FACTOR_DERIVED} —— 🔴 这一条是全部差别所在：
+ *       它是 {@code MarketComparisonMethod} 那个<b>响的</b>回退判据。
+ *       照抄参数库的 {@code source_type}（{@code ORG_INTERNAL} / {@code EXPERT_GUIDE}）
+ *       的话判据恒假，取不到逐案系数就<b>静默</b>回落到代表值 ——
+ *       三个案例共用一个系数、比准价格接近但不等、报告照出、全程 200 无异常。</li>
+ * </ol>
+ *
+ * <p>🔴 <b>没有因素明细时逐字退回旧行为</b>（{@code source_type} 仍抄参数库、json 仍为 null）：
+ * 收益法 / 成本法本来就没有逐案系数，存量参数也不该因为这次改动而改变
+ * {@code canonicalValue()} 的字节 —— 变了就等于存量档案的指纹全部漂移。
+ *
+ * <p>🔴 于是「在参数确认页上改 {@code adj_*} 的值」是<b>不允许</b>的，会被拒：
+ * 那个值已经是聚合结果，改它等于要求「用一个手填的数覆盖 53 项明细算出来的数」，
+ * 而覆盖之后纸面上印的还是那张明细表 —— 表上的数与算式用的数就此分叉，
+ * 且分叉<b>不可见</b>（两处都在同一份报告里，看着像同一个数）。
+ * 要调整请去改对应案例的因素系数。
  *
  * <h3>🔴 给 I3-c / I3-f 的两条约束（写在这里，因为不稳定是我造出来的）</h3>
  * <ol>
@@ -145,12 +177,52 @@ public interface QlzgParamSnapshotService {
      *                      🔴 空集 = 这一闸不拦任何东西，所以调用方给空集时本方法记一条 WARN：
      *                      一个方法若真的一个参数都不需要，那它大概不该是一个方法
      * @param items         评估师逐项确认的结果，见 {@link QlzgParamConfirmItem}
+     * @param caseSortById  本次终选的案例：{@code caseId → 名次}，按名次升序的 {@code LinkedHashMap}。
+     *                      用来给逐案修正系数（{@code frozen_value_json}）定键，见下。
+     *                      可空 / 可为空 Map —— 收益法与成本法本来就没有案例。
+     *
+     *                      <p>🔴 <b>名次必须与 {@code qlzg_case_match.sort} 同源</b>：
+     *                      {@code runCalculation} 第 ④ 步（本方法）在第 ⑤ 步
+     *                      （{@code writeCaseMatches}）之前跑，看着像「冻结时名次还不存在」，
+     *                      其实 {@code candidateMap} 在<b>第 ② 步</b>就由
+     *                      {@code indexCandidates(recall)} 建好了，而 ⑤ 写的
+     *                      {@code match.setSort(candidate.getRank())} 取的正是它。
+     *                      所以调用方要用 {@code decision.selectedCaseIds()} + {@code candidateMap}
+     *                      装配，<b>不是</b>自己重算一遍名次 —— 两处各算一次的话，
+     *                      「快照 json 的键」与「{@code case_match.sort}」会在某个边界上分叉
+     *                      （例如召回器改了打分口径），而分叉的表现是
+     *                      引擎按名次 2 取系数、取到的却是名次 3 的那一套，
+     *                      报告照出、无异常，而那三个比准价格要归档 30 年。
+     *
+     *                      <p>🔴 键是<b>名次</b>不是 {@code caseId}：{@code qlzg_case.id} 是自增的，
+     *                      而 {@code CalcContext#canonicalInputParts()} 显式排除 {@code caseId}、
+     *                      {@code ScoredCase#canonicalValue()} 却含 {@code sort}。
+     *                      拿 {@code caseId} 作键等于把自增编号塞进指纹，表现是
+     *                      「同一份口径重新确认一次再跑」被判成「结果变了」→ 报告被标 STALE、
+     *                      R35 判 BLOCK，而评估师什么都没改。
      */
     record FreezeCommand(Long calculationId,
                          Long reportId,
                          Long subjectId,
                          Set<String> requiredKeys,
-                         List<QlzgParamConfirmItem> items) {
+                         List<QlzgParamConfirmItem> items,
+                         Map<Long, Integer> caseSortById) {
+
+        /**
+         * 不带案例名次的冻结：收益法 / 成本法，以及只钉参数确认闸的测试夹具
+         *
+         * <p>⚠️ 比较法<b>不要</b>用这个重载：少了 {@code caseSortById}，
+         * 逐案修正系数就聚合不出来，实现会退回参数库里那个标量 {@code adj_*} 值
+         * （冒烟数据是 {@code 1.0}）并记一条 WARN —— 三个案例共用一个系数，
+         * 比准价格接近但不等，报告照出、全程 200。
+         */
+        public FreezeCommand(Long calculationId,
+                             Long reportId,
+                             Long subjectId,
+                             Set<String> requiredKeys,
+                             List<QlzgParamConfirmItem> items) {
+            this(calculationId, reportId, subjectId, requiredKeys, items, Collections.emptyMap());
+        }
     }
 
 }

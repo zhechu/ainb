@@ -93,6 +93,16 @@ public class QlzgSubjectAttrsProcessor {
      *       选填 → <b>整个键省略</b>，不写 null。写 null 的话 {@code attrs} 里会攒一堆
      *       {@code {"building_area":null}}，而 I5 的事实装载分不清
      *       「这个属性没填」和「这个属性不存在」—— 前者是 R01 要判的缺件，后者是 schema 变了。</li>
+     *   <li><b>声明了 {@code factor_group} 的项</b>（{@link QlzgParamSchemaItem#factorItem()}）：
+     *       值非空 → <b>报错</b>；值「没填」→ 与上一条同样静默跳过。
+     *       🔴 因素项的 {@code scope} 也是 {@code SUBJECT_ATTR}，但它是「可比因素比较及修正表」的
+     *       <b>列定义</b>，不是标的属性：它的取值（含估价对象自己那一列）落
+     *       {@code qlzg_case_adjustment}，聚合器只读那张表。存进 {@code attrs} 的后果是
+     *       <b>同一个事实有了两份可以互相矛盾的记载</b>，而聚合器读的是没被填的那一份 ——
+     *       静默按 {@code NO_DIFFERENCE}(100) 算，报告照出、无异常。
+     *       🔴 更坏的一半是它<b>会进归档指纹</b>：{@code CalcContext#canonicalInputParts()}
+     *       的 {@code appendMap(parts, subjectAttrs)} 收的是整份 attrs，于是一份填过因素值的
+     *       标的与一份没填过的，即使测算口径逐字相同也判成「结果变了」。</li>
      *   <li><b>入参有、schema 里没有</b>：值非空 → <b>报错</b>；值「没填」
      *       （null / 空白串 / 空对象 / 空数组，判据见 {@code QlzgValueShapes#isAbsent}）→ <b>静默跳过</b>。
      *       🔴 这个不对称是刻意的。报错那一支防的是「用户填了一个平台不认的属性、
@@ -125,6 +135,10 @@ public class QlzgSubjectAttrsProcessor {
                     throw invalid(item, "必填项没有填");
                 }
                 continue;
+            }
+            if (item.factorItem()) {
+                throw invalid(item, "这一项是可比因素的列定义，取值在因素明细（逐案比较）里录；"
+                        + "存成标的属性不会被测算读到，却会进归档快照");
             }
             result.put(key, normalizeOne(item, rawValue));
         }
